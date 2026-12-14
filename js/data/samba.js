@@ -1,7 +1,7 @@
 // Samba runs in a container. Its smb.conf, user list and groups are the source of truth;
 // the dashboard only edits the share sections and users you change.
 
-import { run, runInput, logged } from "../util.js";
+import { run, runLoose, runInput, logged } from "../util.js";
 import { parseIni, serialiseIni, setKey } from "./ini.js";
 import { hostUid } from "./pve.js";
 
@@ -63,6 +63,17 @@ export async function loadSamba(pve, config) {
   if (owned.length) {
     const statOut = await logged("share owners", run(["stat", "-c", "%u", ...owned.map((s) => s.hostPath)])).catch(() => "");
     statOut.split("\n").forEach((u, i) => { if (owned[i] && u.trim()) owned[i].ownerUid = Number(u.trim()); });
+    // An ownership change started from a share's (i) runs as a systemd unit; while it runs, the share says so.
+    const active = await logged("share chown jobs", runLoose(["systemctl", "is-active", ...owned.map((s) => `${chownUnit(s)}.service`)])).catch(() => "");
+    String(active).split("\n").forEach((a, i) => { if (owned[i]) owned[i].chownRunning = ["active", "activating"].includes(a.trim()); });
+    // Other containers that mount the same folder (or a folder inside or around it) and may write their own files there.
+    for (const s of owned) {
+      const inside = (a, b) => a === b || a.startsWith(`${b}/`);
+      s.alsoUsedBy = pve.containers.filter((c) => c.id !== ct.id && c.mounts.some((m) => {
+        const src = m.source.replace(/\/$/, "");
+        return inside(src, s.hostPath) || inside(s.hostPath, src);
+      }));
+    }
   }
 
   return {
@@ -114,10 +125,22 @@ export function accessOf(share, user, samba) {
 }
 
 // Whether Samba can write into the share's folder: shares write as the "nas" account.
+export function chownUnit(share) {
+  return `zfs-dashboard-chown-${String(share.name).replace(/[^A-Za-z0-9_.-]/g, "-")}`;
+}
+
+// The command runs as a background systemd unit, so it keeps going if the shell closes,
+// and the share can show it's still running.
 export function ownerProblem(share, samba) {
   if (!samba.filesHost || !share.forceUser || share.forceUser !== FILES_USER || share.ownerUid === null) return null;
   if (share.ownerUid === samba.filesHost.uid) return null;
-  return { command: `chown -R ${samba.filesHost.uid}:${samba.filesHost.gid} ${share.hostPath}`, owner: share.ownerUid };
+  const unit = chownUnit(share);
+  return {
+    command: `systemd-run --unit=${unit} chown -R ${samba.filesHost.uid}:${samba.filesHost.gid} ${share.hostPath}`,
+    status: `systemctl status ${unit}`,
+    owner: share.ownerUid,
+    others: share.alsoUsedBy || [],
+  };
 }
 
 // ---------- Changes ----------

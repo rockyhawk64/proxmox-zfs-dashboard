@@ -226,8 +226,13 @@ function sharesCard(samba, model, ctx) {
       h("td", {}, h("div", { class: "tags", style: { alignItems: "center" } },
         s.pendingRestart ? [h("span", { class: "pill warn", text: "Restart needed" }),
           linkButton("Restart container", () => restartDialog(samba, ctx))] : null,
-        owner ? [h("span", { class: "pill warn", text: "Can't write" }),
-          info(`Samba writes as ${FILES_USER} (${samba.filesHost.uid} on the host), but this folder belongs to ${owner.owner}. To hand every file in it to ${FILES_USER}, run this in the Proxmox Shell:`, owner.command)] : null,
+        owner && s.chownRunning ? [h("span", { class: "pill info", text: "Changing owner" }),
+          info("Running in the background on the server. This updates by itself when it's done. To check on it:", owner.status)]
+          : owner ? [h("span", { class: "pill warn", text: "Can't write" }),
+            info([
+              `Samba writes as ${FILES_USER} (${samba.filesHost.uid} on the host), but this folder belongs to ${owner.owner === 0 ? "root (0)" : owner.owner}. To hand every file in it to ${FILES_USER}, run this in the Proxmox Shell. It keeps running if the shell closes, and can take a while with many files.`,
+              ...(owner.others.length ? [`${owner.others.map((c) => `CT ${c.id} ${c.name}`).join(" and ")} also ${owner.others.length === 1 ? "uses" : "use"} this folder. Any files ${owner.others.length === 1 ? "it writes" : "they write"} here change owner too, which can stop ${owner.others.length === 1 ? "it" : "them"} working. If ${owner.others.length === 1 ? "it keeps its own files in a subfolder, give that subfolder back to it" : "they keep their own files in subfolders, give those back to them"} afterwards.`] : []),
+            ], owner.command)] : null,
         s.guest ? h("span", { class: "pill neutral", text: "Guests allowed" }) : null)),
       h("td", {}, h("div", { class: "actions" },
         iconButton("pencil", `Edit who can open ${s.name}`, () => editShareDialog(s, samba, ctx)),

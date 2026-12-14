@@ -167,24 +167,11 @@ function eta(text) {
   return `${Math.floor(secs / 3600)} h ${Math.round((secs % 3600) / 60)} min`;
 }
 
-// What the drive is doing now, or how the last job ended. Finished backups and checks show in the
-// table instead, so only failures and finished restores (with where they went) stay up.
+// Progress while a backup, check or restore runs. Nothing is shown otherwise: finished backups and
+// checks appear in the list, and failures show in red on the backup they belong to.
 function activityPanel(d, usb) {
   const a = d.activity;
-  if (!a) return null;
-  if (a.state === "failed") {
-    return h("div", { class: "activity warn" }, h("span", { class: "status-dot warn" }),
-      h("div", {}, h("b", { text: { backup: "Backup didn't finish", check: "Check didn't finish", restore: "Restore didn't finish" }[a.kind] || "Job didn't finish" }),
-        h("div", { class: "muted small", text: `${a.text}. ${dateText(toDate(a.time))}.` })));
-  }
-  if (a.state === "done") {
-    if (a.kind !== "restore" || !a.target) return null;
-    return h("div", { class: "activity ok" }, icon("check", 18),
-      h("div", { style: { flex: "1", minWidth: "0" } }, h("b", { text: "Restore finished" }),
-        h("div", { class: "muted small", text: `${dateText(toDate(a.time))}. The files are in:` }),
-        h("div", { class: "code", style: { marginTop: "6px" } }, h("span", { text: a.target }), copyButton(a.target))));
-  }
-  if (!usb.running) return null;
+  if (!a || !usb.running || a.state !== "running") return null;
   const p = d.progress;
   let title; let pct = null; let detail = "";
   if (a.kind === "backup") {
@@ -198,12 +185,12 @@ function activityPanel(d, usb) {
     pct = a.total ? (a.done / a.total) * 100 : null;
     detail = a.total ? `${a.done.toLocaleString()} of ${a.total.toLocaleString()} files` : "";
   } else {
-    title = "Restoring";
+    title = `Restoring from the ${dateText(folderDate(a.backup))} backup`;
     pct = p ? p.percent : null;
     detail = p ? `${speed(p.speed)}, about ${eta(p.eta)} left` : "";
   }
   return h("div", { class: "activity running" },
-    h("div", { class: "scan-icon", "aria-hidden": "true" }, icon(a.kind === "check" ? "check" : a.kind === "restore" ? "restore" : "copy", 18)),
+    h("div", { class: "scan-icon", "aria-hidden": "true" }, icon(a.kind === "check" ? "shield" : a.kind === "restore" ? "restore" : "copy", 18)),
     h("div", { class: "scan-body" },
       h("div", { class: "scan-top" },
         h("div", {}, h("b", { text: title }), h("div", { class: "muted small", text: [detail, "Continues if this page is closed."].filter(Boolean).join(". ") })),
@@ -211,35 +198,66 @@ function activityPanel(d, usb) {
       pct !== null ? bar(pct, "scan-bar") : null));
 }
 
+// A restore that finishes while this page is open gets one short message saying where the files went.
+const pageOpened = Date.now() / 1000;
+const announced = new Set();
+
 function readyDrive(d, usb, model, ctx) {
   const busy = Boolean(usb.running);
-  const checking = usb.running === "check" && d.activity && d.activity.kind === "check" ? d.activity.backup : null;
+  const act = d.activity;
+  if (act && act.kind === "restore" && act.state === "done" && act.target && act.time > pageOpened && !announced.has(act.time)) {
+    announced.add(act.time);
+    setTimeout(() => ctx.toast("ok", `Restored to ${act.target}`, 12000), 0);
+  }
+  const failedOn = (kind, name) => act && act.state === "failed" && act.kind === kind && act.backup === name ? act : null;
+  const checking = usb.running === "check" && act && act.kind === "check" ? act.backup : null;
   const used = d.size - d.free;
+  const errorLine = (text) => h("div", { class: "row-error" }, text);
+
   const rows = d.backups.map((b) => {
     const v = b.verify;
     const datasets = b.info.datasets || [];
+    const checkFail = failedOn("check", b.name);
+    const restoreFail = failedOn("restore", b.name);
     let check;
     if (checking === b.name) check = h("span", { class: "muted", text: "Checking…" });
+    else if (checkFail) check = errorLine("Check didn't finish");
     else if (v) {
       check = h("div", {},
         h("span", { class: `pill ${v.failed ? "bad" : "ok"}`, text: v.failed ? `${v.failed.toLocaleString()} damaged file${v.failed === 1 ? "" : "s"}` : "No damage found" }),
-        h("div", { class: "muted small", style: { marginTop: "4px" } }, toDate(v.checked) ? `Checked ${dateText(toDate(v.checked))}` : "Checked",
-          busy ? null : [" ", linkButton("Check again", () => checkDialog(d, b, ctx))]));
-    } else {
-      check = h("div", {}, h("span", { class: "muted", text: "Not checked" }), busy ? null : h("div", {}, linkButton("Check", () => checkDialog(d, b, ctx))));
-    }
+        toDate(v.checked) ? h("div", { class: "muted small", style: { marginTop: "4px" }, text: dateText(toDate(v.checked)) }) : null);
+    } else check = h("span", { class: "muted", text: "Not checked" });
     return h("tr", { style: { cursor: "default" } },
-      h("th", { scope: "row" }, h("div", { text: dateText(b.date) })),
+      h("th", { scope: "row" }, h("div", { text: dateText(b.date) }), restoreFail ? errorLine(`Restore didn't finish. ${restoreFail.text.replace(/^Restore failed /, "")}`) : null),
       h("td", {}, h("div", { class: "tags" }, datasets.map((x) => h("span", { class: "pill neutral", title: x, text: shortDs(x) })))),
-      h("td", {}, Number.isFinite(b.info.added) ? bytesIEC(b.info.added) : "—",
+      h("td", {}, bytesIEC(b.info.added || 0),
         Number.isFinite(b.info.changed) ? h("div", { class: "muted small", text: `${b.info.changed.toLocaleString()} file${b.info.changed === 1 ? "" : "s"}` }) : null),
       h("td", {}, check),
       h("td", {}, h("div", { class: "actions" },
         h("button", { class: "btn sm", type: "button", disabled: busy, onclick: () => restoreDialog(d, b, model, ctx) }, icon("restore"), "Restore"),
+        h("button", { class: "icon-btn", type: "button", disabled: busy, "aria-label": `Check the ${dateText(b.date)} backup`, title: v ? "Check again" : "Check", onclick: () => checkDialog(d, b, ctx) }, icon("shield")),
         iconButton("trash", `Delete the ${dateText(b.date)} backup`, () => commandDialog(`Delete the ${dateText(b.date)} backup`,
           "Frees the space only this backup uses. The other backups stay complete. Deleting isn't done from here; run this in the Proxmox Shell:", `rm -rf ${d.mountpoint}/backups/${b.name}`), "danger"))));
   });
 
+  // A backup that stopped partway (failure, reboot, drive unplugged) stays as an unfinished folder.
+  // It's listed in red; the next backup removes it.
+  const backupFail = act && act.state === "failed" && act.kind === "backup" ? act : null;
+  const partialRows = usb.running === "backup" ? [] : d.partials.map((p) => h("tr", { class: "row-failed", style: { cursor: "default" } },
+    h("th", { scope: "row", text: dateText(p.date) }),
+    h("td", { colspan: "3" }, errorLine("Backup didn't finish"),
+      h("div", { class: "muted small", text: `${backupFail ? `${backupFail.text}. ` : ""}This partial copy is removed by the next backup.` })),
+    h("td", {}, h("div", { class: "actions" },
+      iconButton("trash", "Delete the unfinished backup", () => commandDialog("Delete the unfinished backup",
+        "The next backup removes it automatically. To remove it now, run this in the Proxmox Shell:", `rm -rf ${d.mountpoint}/backups/${p.name}.partial`), "danger")))));
+  // A backup that failed before it started copying (for example rsync missing) leaves no folder.
+  const startFail = backupFail && !d.partials.length && !usb.running
+    ? [h("tr", { class: "row-failed", style: { cursor: "default" } },
+      h("th", { scope: "row", text: dateText(toDate(backupFail.time)) }),
+      h("td", { colspan: "4" }, errorLine("Backup didn't start"), h("div", { class: "muted small", text: backupFail.text })))]
+    : [];
+
+  const all = [...startFail, ...partialRows, ...rows];
   return h("div", { style: { display: "flex", flexDirection: "column", gap: "14px" } },
     h("div", {},
       bar(pct(used, d.size), pct(used, d.size) > 90 ? "warn" : ""),
@@ -247,12 +265,12 @@ function readyDrive(d, usb, model, ctx) {
         h("span", { class: "muted small", text: d.backups.length ? `${d.backups.length} backup${d.backups.length === 1 ? "" : "s"}, newest ${dateText(d.backups[0].date)}` : "No backups yet" }),
         h("span", { class: "muted small", text: `${bytesIEC(d.free)} free of ${bytesIEC(d.size)}` }))),
     activityPanel(d, usb),
-    rows.length ? h("div", { class: "tablewrap" },
+    all.length ? h("div", { class: "tablewrap" },
       h("table", { class: "t" },
         h("thead", {}, h("tr", {},
           h("th", { scope: "col", style: { width: "18%" }, text: "Backup" }), h("th", { scope: "col", style: { width: "30%" }, text: "Datasets" }),
-          h("th", { scope: "col", style: { width: "14%" }, text: "Added" }), h("th", { scope: "col", style: { width: "20%" }, text: "Check" }), h("th", { scope: "col", style: { width: "18%" } }))),
-        h("tbody", {}, rows)))
+          h("th", { scope: "col", style: { width: "13%" }, text: "Added" }), h("th", { scope: "col", style: { width: "17%" }, text: "Check" }), h("th", { scope: "col", style: { width: "22%" } }))),
+        h("tbody", {}, all)))
       : h("div", { class: "empty", text: "No backups yet. Back up now copies the datasets you choose onto this drive." }));
 }
 

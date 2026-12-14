@@ -5,10 +5,11 @@
 set -eu
 src="$1"; rel="$2"; destroot="$3"; base="$4"
 root=$(dirname "$(dirname "$src")")
+backup=$(basename "$(dirname "$src")")
 
 status() { # state text [extra json]
   t=$(printf '%s' "$2" | sed 's/\\/\\\\/g; s/"/\\"/g')
-  printf '{"kind":"restore","state":"%s","time":%s,"text":"%s"%s}\n' "$1" "$(date +%s)" "$t" "${3:-}" > "$root/.status.tmp"
+  printf '{"kind":"restore","state":"%s","time":%s,"text":"%s","backup":"%s"%s}\n' "$1" "$(date +%s)" "$t" "$backup" "${3:-}" > "$root/.status.tmp"
   mv "$root/.status.tmp" "$root/.status"
 }
 trap 'rc=$?; if [ $rc -ne 0 ]; then status failed "Restore failed (exit $rc). Details: journalctl -u zfs-dashboard-usb-restore"; fi' EXIT

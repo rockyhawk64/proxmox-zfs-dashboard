@@ -29,7 +29,7 @@ export async function loadUsb(disks) {
     else if (!good) state = "unsupported";
     else if (!good.mounted.length) state = "closed";
     else state = "open";
-    return { disk, part, state, mountpoint: good && good.mounted[0] ? good.mounted[0] : null, backups: [], marker: null, size: NaN, free: NaN, activity: null, progress: null };
+    return { disk, part, state, mountpoint: good && good.mounted[0] ? good.mounted[0] : null, backups: [], partials: [], marker: null, size: NaN, free: NaN, activity: null, progress: null };
   });
 
   const open = drives.filter((d) => d.mountpoint);
@@ -40,6 +40,7 @@ echo "@@drive $m"; cat "$m/${MARKER}" 2>/dev/null; echo
 echo "@@df"; df -B1 --output=size,avail "$m" | tail -n 1
 echo "@@status"; cat "$m/backups/.status" 2>/dev/null
 echo "@@progress"; tail -c 400 "$m/backups/.progress" 2>/dev/null | tr '\\r' '\\n' | grep '%' | tail -n 1
+for d in "$m"/backups/*.partial/; do [ -d "$d" ] && echo "@@partial $(basename "$d" .partial)"; done
 for d in "$m"/backups/*/; do [ -f "$d/info.json" ] || continue; echo "@@backup $(basename "$d")"; cat "$d/info.json"; echo; if [ -f "$d/verify.json" ]; then echo "@@verify"; cat "$d/verify.json"; echo; fi; done
 done
 true`;
@@ -55,6 +56,7 @@ true`;
       d.size = size; d.free = avail;
       d.activity = parseJSON(part("status"));
       d.progress = parseProgress(part("progress"));
+      d.partials = [...chunk.matchAll(/@@partial (\S+)/g)].map((m) => ({ name: m[1], date: folderDate(m[1]) }));
       d.backups = chunk.split("@@backup ").slice(1).map((b) => {
         const name = b.slice(0, b.indexOf("\n"));
         const [info, verify] = b.slice(name.length + 1).split("@@verify\n");

@@ -346,3 +346,6 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(59
 .restore-foot { display: grid; grid-template-columns: minmax(200px, 1fr) 2fr; gap: 16px; align-items: end; }
 .restore-path { margin-top: 4px; padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; color: var(--accent-text); }
 @media (max-width: 700px) { .restore-foot { grid-template-columns: 1fr; } }
+
+.row-error { color: #FF8F86; font-size: 13px; font-weight: 600; }
+.t tbody tr.row-failed th, .t tbody tr.row-failed td { background: rgba(77, 36, 32, 0.25); }

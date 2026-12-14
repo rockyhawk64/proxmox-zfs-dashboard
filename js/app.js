@@ -3,6 +3,7 @@
 /* global cockpit */
 import { h, icon, iconButton } from "./util.js";
 import { loadAll } from "./data/index.js";
+import { clearImportCache } from "./data/imports.js";
 import { renderOverview } from "./views/overview.js";
 import { renderDatasets } from "./views/datasets.js";
 import { renderDrives } from "./views/drives.js";
@@ -150,7 +151,7 @@ function draw() {
     h("div", {}, h("h1", { text: tab.label }), h("div", { class: "subtitle", text: tab.sub })),
     h("div", { style: { display: "flex", alignItems: "center", gap: "12px" } },
       model ? h("span", { class: "muted small", text: `Updated ${model.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` }) : null,
-      h("button", { class: `btn refresh-btn ${loading ? "spinning" : ""}`.trim(), type: "button", disabled: loading, onclick: () => refresh() }, icon("refresh"), "Refresh")));
+      h("button", { class: `btn refresh-btn ${loading ? "spinning" : ""}`.trim(), type: "button", disabled: loading, onclick: () => { clearImportCache(); refresh(); } }, icon("refresh"), "Refresh")));
 
   const tabs = h("nav", { class: "tabs", "aria-label": "Sections" },
     TABS.map((t) => t.divider

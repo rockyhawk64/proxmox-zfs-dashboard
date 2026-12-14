@@ -11,6 +11,7 @@ import { loadConfig } from "./config.js";
 import { loadUsb, loadPveBackups } from "./backups.js";
 import { loadMemory } from "./system.js";
 import { loadSanoid } from "./snapshots.js";
+import { loadImportable } from "./imports.js";
 import { loadHostSettings } from "./settings.js";
 
 function message(err) {
@@ -60,11 +61,11 @@ export async function loadAll(prev = null, only = null) {
   const passPaths = vms.flatMap((vm) => vm.passthrough.map((p) => p.path));
   const real = (await safe("Drive paths", resolveVdevPaths([...allLeaves.map((l) => l.path), ...passPaths]))) || new Map();
   if (diskInfo) {
-    for (const disk of diskInfo.disks) disk.passedTo = null;
+    for (const disk of diskInfo.disks) { disk.passedTo = null; disk.passKey = null; }
     for (const vm of vms) {
       for (const p of vm.passthrough) {
         const disk = diskInfo.partToDisk.get(real.get(p.path) || p.path);
-        if (disk) disk.passedTo = vm;
+        if (disk) { disk.passedTo = vm; disk.passKey = p.key; }
       }
     }
   }
@@ -89,6 +90,9 @@ export async function loadAll(prev = null, only = null) {
     }
   }
   const disks = diskInfo ? diskInfo.disks : [];
+  // Pools on these drives that aren't imported; their drives are shown with the pool, not as loose drives.
+  const otherPools = diskInfo ? (await safe("Pools not imported", loadImportable(disks, used, diskInfo.partToDisk))) || [] : [];
+  for (const p of otherPools) for (const g of p.groups) for (const l of g.leaves) if (l.disk) used.add(l.disk.path);
   const freeDisks = disks.filter((d) => !used.has(d.path));
   freeDisks.push(...await safe("Test drive files", spareImageFiles(allLeaves)) || []);
   for (const d of freeDisks) d.use = diskUse(d);
@@ -116,6 +120,7 @@ export async function loadAll(prev = null, only = null) {
     datasets: visible,
     disks,
     freeDisks,
+    otherPools,
     pve,
     samba,
     nfs,

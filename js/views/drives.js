@@ -5,6 +5,7 @@ import { h, bytesSI, bytesIEC, powerOn, num, titleState, stateClass, bar, shortM
 import { poolLayout, driveStatus, capacityLabel, agoText, shortDate } from "./common.js";
 import { poolDrives } from "../data/index.js";
 import { attachDrive, clearErrors } from "../data/zfs.js";
+import { importState, importPool, poolNameProblem, clearImportCache } from "../data/imports.js";
 
 export function renderDrives(model, ctx) {
   const pools = [ctx.pool, model.bootPool].filter(Boolean);
@@ -20,6 +21,7 @@ export function renderDrives(model, ctx) {
     h("div", { class: "row" },
       h("section", { class: "card col-main", style: { gap: "0" } },
         pools.length ? pools.map((p) => poolSection(p, selected, ctx)) : h("div", { class: "empty", text: "No pools found." }),
+        otherPools(model, ctx),
         freeDrives(model)),
       selected ? h("div", { class: "col-side" }, detail(selected, selectedPool, ctx), changes(selected, selectedPool, model, ctx)) : null),
   ];
@@ -63,6 +65,95 @@ function poolSection(pool, selected, ctx) {
         h("div", { class: "muted small", style: { marginTop: "3px" }, text: pool.boot ? "Where Proxmox runs" : `${pool.groups.length} group${pool.groups.length === 1 ? "" : "s"}, ${poolDrives(pool).length} drives` })),
       h("span", { class: `pill ${cls === "idle" ? "neutral" : cls}`, text: titleState(pool.state) })),
     poolLayout(pool, selected && selected.id, (d) => ctx.set({ drive: d.id })));
+}
+
+// Pools found on connected drives that aren't imported, each with its drives in one box.
+function otherPools(model, ctx) {
+  const list = model.otherPools || [];
+  if (!list.length) return null;
+  const imported = model.pools.map((p) => p.name);
+  return h("div", { class: "pool-section" },
+    h("div", { class: "pool-head" },
+      h("div", {},
+        h("h2", { text: "Other pools" }),
+        h("div", { class: "muted small", style: { marginTop: "3px" }, text: "Found on connected drives, not imported on this server" }))),
+    h("div", { class: "freelist" }, list.map((pool) => {
+      const st = importState(pool, imported);
+      const action = st.kind === "ready" ? linkButton("Import", () => importDialog(pool, st, imported, ctx))
+        : st.kind === "vm" ? info(st.help, st.command || null)
+          : st.help ? info(st.help) : null;
+      return h("div", { class: "otherpool" },
+        h("div", { class: "otherpool-head" },
+          h("div", {},
+            h("div", {}, h("b", { class: "mono", text: pool.name }), h("span", { class: "muted small", text: `  ${layoutText(pool)}` })),
+            st.reason ? h("div", { class: `small ${st.kind === "blocked" ? "bad-text" : "muted"}`, text: st.reason }) : null),
+          h("div", { class: "tags" }, h("span", { class: `pill ${st.cls}`, text: st.label }), action)),
+        h("div", { class: "otherpool-groups" }, pool.groups.map((g) => h("div", { class: "og-row" },
+          h("span", { class: "og-label", text: g.label }),
+          h("div", { class: "og-drives" }, g.leaves.map(leafText))))));
+    })));
+}
+
+function layoutText(pool) {
+  const data = pool.groups.filter((g) => !g.role);
+  const drives = pool.groups.reduce((a, g) => a + g.leaves.length, 0);
+  const kinds = [...new Set(data.map((g) => g.label.replace(/ [A-Z]$/, "")))];
+  let layout;
+  if (kinds.length === 1 && kinds[0] === "Single drive") layout = data.length === 1 ? "Single drive" : `${data.length} drives, no redundancy`;
+  else if (kinds.length === 1) layout = data.length === 1 ? kinds[0] : `${data.length} ${kinds[0] === "Mirror" ? "mirrors" : `${kinds[0]} groups`}`;
+  else layout = `${data.length} groups`;
+  return layout.endsWith("redundancy") || layout === "Single drive" && drives === 1 ? layout : `${layout}, ${drives} drive${drives === 1 ? "" : "s"}`;
+}
+
+function leafText(l) {
+  if (!l.disk) return h("span", { class: "og-drive bad-text", text: "Missing drive" });
+  const bad = !["ONLINE", "AVAIL"].includes(l.state);
+  return h("span", { class: "og-drive" },
+    `${shortModel(l.disk.smart, l.disk.model || l.disk.name)} ${bytesSI(l.disk.size)} `,
+    h("span", { class: "mono muted", text: l.disk.name }),
+    bad ? h("span", { class: "warn-text", text: ` ${titleState(l.state)}` }) : null);
+}
+
+function importDialog(pool, st, imported, ctx) {
+  const clash = imported.includes(pool.name);
+  const name = h("input", { class: "input", type: "text", value: clash ? "" : pool.name, autocomplete: "off", "aria-label": "Name on this server" });
+  const mountOpt = h("option", { value: "mnt" });
+  const mount = h("select", { class: "sel", "aria-label": "Mount location" }, mountOpt, h("option", { value: "own", text: "Keep the pool's own setting" }));
+  const sync = () => { mountOpt.textContent = `/mnt/${name.value.trim() || pool.name} (recommended)`; };
+  name.addEventListener("input", sync);
+  sync();
+  const confirmBox = h("input", { type: "checkbox" });
+  const body = [field("Name on this server", name, clash ? `A pool called ${pool.name} is already imported, so this one needs another name.` : "Keep the same name unless you want to rename it.")];
+  if (!st.readOnly) body.push(field("Mount at", mount, "Where its datasets appear as folders. Datasets with their own mount setting keep it."));
+  if (st.otherSystem) {
+    body.push(h("div", {},
+      h("p", { class: "warn-text small", style: { margin: "0 0 8px" }, text: "Last used by another system and not exported from it. If that system still has the drives open, importing here as well can damage the pool." }),
+      h("label", { class: "check" }, confirmBox, h("span", { text: "That system is shut down and no longer has these drives" }))));
+  }
+  const notes = [
+    "The data on it isn't changed.",
+    st.readOnly ? "This server's ZFS can only open it read-only, so nothing can be changed, and it isn't imported again after a reboot." : "It's imported again automatically after a reboot.",
+    st.missing ? `${st.missing} drive${st.missing === 1 ? " is" : "s are"} missing, so it imports degraded.` : null,
+  ].filter(Boolean).join(" ");
+  modal({
+    title: `Import ${pool.name}`,
+    intro: `Makes ${pool.name} and its datasets available on this server. ${notes}`,
+    confirmLabel: "Import",
+    body,
+    onConfirm: () => {
+      const n = name.value.trim();
+      const problem = poolNameProblem(n, imported);
+      if (problem) return problem;
+      if (st.otherSystem && !confirmBox.checked) return "Confirm the other system is shut down first";
+      ctx.act(`Importing ${pool.name}${n !== pool.name ? ` as ${n}` : ""}`, async () => {
+        const msg = await importPool(pool, { name: n, mountUnderMnt: !st.readOnly && mount.value === "mnt", force: st.otherSystem, readOnly: st.readOnly });
+        clearImportCache();
+        ctx.state.pool = n;
+        return msg;
+      });
+      return null;
+    },
+  });
 }
 
 const USE_PILL = { use: ["neutral", "In use"], data: ["warn", "Has data"], empty: ["ok", "Empty"] };

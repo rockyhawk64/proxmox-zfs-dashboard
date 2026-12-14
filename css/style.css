@@ -358,3 +358,14 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(59
 .health-line { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; margin-top: 4px; }
 .warn-text { color: var(--warn); }
 .last-run { color: var(--text); margin-top: 4px; }
+
+/* Other pools (found on drives, not imported): one box per pool, its drives listed by group */
+.otherpool { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.otherpool-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.otherpool-head > div:first-child { display: flex; flex-direction: column; gap: 3px; }
+.otherpool-head .tags { align-items: center; }
+.otherpool-groups { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.og-row { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
+.og-label { color: var(--muted); min-width: 84px; }
+.og-drives { display: flex; flex-wrap: wrap; gap: 6px 22px; }
+.og-drive .mono { font-size: 12px; }

@@ -14,8 +14,8 @@ Repository: <https://github.com/rockyhawk64/proxmox-zfs-dashboard>
 - **Snapshots**: automatic schedules per dataset (saved to sanoid's own config), the snapshot list,
   taking one now, and the path to copy files back from. Roll back and delete are shown as commands.
 - **Backups**: dated copies on a USB drive, and Proxmox's own container and VM backup jobs.
-- **Drives**: pools drawn as mirrors or RAIDZ groups, the boot pool, drives not in a pool,
-  SMART details, and adding or replacing a drive.
+- **Drives**: pools drawn as mirrors or RAIDZ groups, the boot pool, pools found on drives but not
+  imported (with Import where it's safe), drives not in a pool, SMART details, and adding or replacing a drive.
 - **Settings**: connections, ZFS cache limit, scrub and SMART schedules, pool options, Diagnostics.
 
 ## Requirements
@@ -53,7 +53,11 @@ Nothing is configured in the dashboard itself. It reads each service's own state
 elsewhere (the Proxmox web interface, the shell, other tools) show up too.
 
 - **ZFS**: every imported pool from `zpool status` and `zfs list`. The pool that holds `/` is shown
-  as the boot pool and is view only. Every other pool appears in the pool selector.
+  as the boot pool. Every other pool appears in the pool selector.
+- **Pools not imported**: when `lsblk` shows ZFS partitions outside the imported pools, the dashboard runs
+  `zpool import -d /dev/disk/by-id` (which only lists) to see what's on them. That scan reads every drive,
+  so it runs again only when those partitions change or Refresh is pressed. A pool whose drives are passed
+  through to a VM is shown as in use, with the commands to free it. Pools inside VM disks aren't listed.
 - **Drives**: `lsblk` and `smartctl`. Pool drives are matched through their `/dev/disk/by-id` names.
   Drives outside a pool are In use (passed to a VM, mounted, or under LVM, RAID or encryption),
   Has data (partitions or a filesystem), or Empty.
@@ -93,6 +97,7 @@ Only when you press a button or change a setting:
 | NFS access | `zfs set sharenfs=rw=@<subnet>` (or `ro=`, or `off`) |
 | Add a drive to a mirror | `zpool attach <pool> <drive> <new drive>` |
 | Reset a drive's error counts | `zpool clear <pool> <drive>` |
+| Import a pool | `zpool import -d /dev/disk/by-id -N <id> [new name]` (`-f` only after confirming the other system is shut down), then `zfs set mountpoint=/mnt/<name>` if chosen, and `zfs mount -a` |
 | USB: Open, Use for backups, Eject | `mount`, writes `.zfs-dashboard-backup.json` and a `backups` folder, `umount` |
 | USB: Back up now, Check, Restore | Runs `usb-backup.sh`, `usb-verify.sh` or `usb-restore.sh` from `scripts/` with `systemd-run` |
 | Add a backup job | `pvesh create /cluster/backup`, plus `zfs create` and `pvesm add dir` when saving to a new dataset |
@@ -151,7 +156,7 @@ index.html           Page shell
 css/style.css        All styling
 js/app.js            Tabs, pool switch, refresh, action progress messages
 js/util.js           DOM builder, command runner, formatting
-js/data/             One file per source: zfs, disks, pve, samba, backups, snapshots, settings, system, config
+js/data/             One file per source: zfs, disks, imports, pve, samba, backups, snapshots, settings, system, config
 js/views/            One file per page
 scripts/             USB backup, check and restore scripts (copied to /usr/local/lib/zfs-dashboard when used)
 ```

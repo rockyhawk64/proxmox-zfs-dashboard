@@ -1,7 +1,7 @@
 // Datasets: every dataset in the selected pool, its settings (editable), what uses it,
 // how to connect, and creating new ones. Deleting is shown as a command, never run.
 
-import { h, bytesIEC, pct, bar, info, copyButton, num } from "../util.js";
+import { h, bytesIEC, pct, bar, info, copyButton, num, icon, linkButton, modal, field } from "../util.js";
 import { createDataset, setProp, inheritProp } from "../data/zfs.js";
 
 let sambaId = null;
@@ -16,13 +16,11 @@ export function renderDatasets(model, ctx) {
   const selected = list.find((d) => d.name === ctx.state.dataset) || list.find((d) => d.depth > 0) || list[0];
 
   return [h("div", { class: "row" },
-    h("div", { class: "col-main" },
-      table(list, selected, ctx),
-      ctx.state.newDataset ? newForm(list, pool, ctx) : null),
+    h("div", { class: "col-main" }, table(list, selected, pool, ctx)),
     selected ? detail(selected, list, model, ctx) : null)];
 }
 
-function table(list, selected, ctx) {
+function table(list, selected, pool, ctx) {
   const root = list.find((d) => d.depth === 0);
   const children = list.filter((d) => d.depth > 0);
   const row = (d, i) => h("tr", {
@@ -49,7 +47,7 @@ function table(list, selected, ctx) {
           h("th", { scope: "col", style: { width: "12%" }, text: "Snapshots" }),
           h("th", { scope: "col", style: { width: "36%" } },
             h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } }, "Used by",
-              h("button", { class: "btn sm", type: "button", text: "New dataset", onclick: (e) => { e.stopPropagation(); ctx.set({ newDataset: true }); } }))))),
+              h("button", { class: "btn sm primary", type: "button", onclick: (e) => { e.stopPropagation(); newDialog(list, pool, ctx); } }, icon("plus"), "New dataset"))))),
         h("tbody", {}, root ? row(root, 0) : null, children.map((d, i) => row(d, i))))),
     !children.length ? h("div", { class: "empty", text: "No datasets yet. Datasets are folders with their own settings, snapshots and sharing." }) : null);
 }
@@ -70,55 +68,72 @@ function usedByTags(d) {
 
 // ---------- New dataset ----------
 
-const PURPOSE = [
-  { id: "general", label: "General files", recordsize: null },
-  { id: "media", label: "Large files like video and photos", recordsize: "1M" },
+const RECORD = [
+  { id: "131072", label: "A mix of files", hint: "128 KiB records, the ZFS default" },
+  { id: "1048576", label: "Large files: video, photos, disk images", hint: "1 MiB records, faster for big files read start to finish" },
 ];
-const COMPRESSION = [
-  { id: "", label: "Same as the pool" },
-  { id: "lz4", label: "LZ4 (fast)" },
-  { id: "zstd", label: "ZSTD (smaller)" },
-  { id: "off", label: "Off" },
-];
+const COMPRESSION = [["", "Same as parent"], ["lz4", "LZ4 (fast)"], ["zstd", "ZSTD (smaller)"], ["off", "Off"]];
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
 
-function newForm(list, pool, ctx) {
+function nameProblem(n, parent, list) {
+  if (!n) return "Enter a name";
+  if (n.includes("/")) return "Use Inside to put it in another dataset. Names can't contain /";
+  if (/\s/.test(n)) return "Names can't contain spaces";
+  if (!NAME_RE.test(n)) return "Use letters, numbers, dots, dashes, underscores or colons, starting with a letter or number";
+  const full = `${parent}/${n}`;
+  if (full.length > 200) return "That name is too long";
+  if (list.some((d) => d.name === full)) return `${full} already exists`;
+  return null;
+}
+
+function newDialog(list, pool, ctx) {
   const name = h("input", { class: "input", type: "text", placeholder: "e.g. documents", "aria-label": "Name", autocomplete: "off" });
   const parent = h("select", { class: "sel", "aria-label": "Inside" },
     list.map((d) => h("option", { value: d.name, text: d.depth === 0 ? `${d.name} (top level)` : d.name })));
-  const purpose = h("select", { class: "sel", "aria-label": "Good for" }, PURPOSE.map((p) => h("option", { value: p.id, text: p.label })));
-  const comp = h("select", { class: "sel", "aria-label": "Compression" }, COMPRESSION.map((c) => h("option", { value: c.id, text: c.label })));
-  const limit = h("input", { class: "input", type: "number", min: "1", step: "1", placeholder: "No limit", "aria-label": "Space limit in GiB", style: { width: "120px" } });
-  const full = h("div", { class: "mono muted small" });
-  const update = () => { full.textContent = name.value.trim() ? `${parent.value}/${name.value.trim()}` : ""; };
-  name.addEventListener("input", update);
-  parent.addEventListener("change", update);
-
-  const field = (label, control) => h("label", { class: "field" }, h("span", { text: label }), control);
-  const create = () => {
+  const record = h("select", { class: "sel", "aria-label": "Mostly holds" }, RECORD.map((r) => h("option", { value: r.id, text: r.label })));
+  const recordHint = h("span", { class: "field-hint", text: RECORD[0].hint });
+  record.addEventListener("change", () => { recordHint.textContent = RECORD.find((r) => r.id === record.value).hint; });
+  const comp = h("select", { class: "sel", "aria-label": "Compression" }, COMPRESSION.map(([v, t]) => h("option", { value: v, text: t })));
+  const limit = h("input", { class: "input", type: "number", min: "1", step: "1", placeholder: "No limit", "aria-label": "Space limit in GiB" });
+  const preview = h("span", { class: "field-hint mono" });
+  const check = () => {
     const n = name.value.trim();
-    ctx.act(`Creating ${n || "dataset"}`, async () => {
-      if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(n)) throw new Error("Use letters, numbers, dots, dashes or underscores, with no spaces");
-      const full = `${parent.value}/${n}`;
-      if (list.some((d) => d.name === full)) throw new Error(`${full} already exists`);
-      const gib = num(limit.value);
-      await createDataset(full, {
-        recordsize: PURPOSE.find((p) => p.id === purpose.value).recordsize,
-        compression: comp.value || null,
-        quota: Number.isFinite(gib) && gib > 0 ? `${Math.round(gib)}G` : null,
-      });
-      ctx.set({ newDataset: false, dataset: full });
-      return `Created ${full}`;
-    });
+    const p = n ? nameProblem(n, parent.value, list) : null;
+    preview.textContent = p || (n ? `${parent.value}/${n}` : "");
+    preview.classList.toggle("bad-text", Boolean(p));
   };
-  setTimeout(() => name.focus(), 0);
-  return h("section", { class: "card", style: { padding: "22px" } },
-    h("div", { class: "card-head" }, h("h2", { text: `New dataset in ${pool.name}` })),
-    h("div", { class: "form-grid" },
-      field("Name", name), field("Inside", parent), field("Good for", purpose), field("Compression", comp), field("Space limit (GiB)", limit)),
-    h("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginTop: "16px", flexWrap: "wrap" } },
-      h("button", { class: "btn primary", type: "button", text: "Create", onclick: create }),
-      h("button", { class: "btn", type: "button", text: "Cancel", onclick: () => ctx.set({ newDataset: false }) }),
-      full));
+  name.addEventListener("input", check);
+  parent.addEventListener("change", check);
+
+  modal({
+    title: `New dataset in ${pool.name}`,
+    confirmLabel: "Create",
+    body: [
+      field("Name", name), preview,
+      field("Inside", parent),
+      h("label", { class: "field" }, h("span", { class: "field-label", text: "Mostly holds" }), record, recordHint),
+      field("Compression", comp),
+      field("Space limit (GiB)", limit, "Leave empty for no limit. Can be changed later."),
+    ],
+    onConfirm: () => {
+      const n = name.value.trim();
+      const problem = nameProblem(n, parent.value, list);
+      if (problem) return problem;
+      const gib = num(limit.value);
+      if (limit.value && !(gib > 0)) return "Space limit must be a number of GiB, or empty";
+      const full = `${parent.value}/${n}`;
+      ctx.act(`Creating ${full}`, async () => {
+        await createDataset(full, {
+          recordsize: record.value === "131072" ? null : record.value,
+          compression: comp.value || null,
+          quota: gib > 0 ? `${Math.round(gib)}G` : null,
+        });
+        ctx.set({ dataset: full });
+        return `Created ${full}`;
+      }, ["datasets", "pools"]);
+      return null;
+    },
+  });
 }
 
 // ---------- Detail ----------
@@ -154,56 +169,68 @@ function detail(d, list, model, ctx) {
 }
 
 function settings(d, list, ctx) {
-  const row = (label, control, help) => h("div", { class: "fact", style: { alignItems: "center" } },
+  const row = (label, value, help) => h("div", { class: "fact", style: { alignItems: "center" } },
     h("span", { text: label }),
-    h("span", { style: { display: "flex", alignItems: "center", gap: "10px", justifyContent: "flex-end" } }, control, help ? info(help) : null));
-  const select = (label, options, value, onChange) => {
-    const el = h("select", { class: "sel", "aria-label": label }, options.map(([v, t]) => h("option", { value: v, text: t, selected: v === value })));
-    el.addEventListener("change", () => onChange(el.value));
-    return el;
-  };
-  const change = (label, fn) => ctx.act(`Changing ${label.toLowerCase()} on ${d.name.split("/").pop()}`, fn);
-
+    h("span", { style: { display: "flex", alignItems: "center", gap: "10px", justifyContent: "flex-end" } }, value, help ? info(help) : null));
   const compLocal = d.depth === 0 || d.local.has("compression");
-  const parentDs = list.find((x) => x.name === d.name.slice(0, d.name.lastIndexOf("/")));
-  const parentComp = parentDs ? parentDs.compression : "";
-  const comp = select("Compression",
-    [...(d.depth > 0 ? [["inherit", `Inherit (${parentComp})`]] : []), ["lz4", "LZ4"], ["zstd", "ZSTD"], ["off", "Off"],
-      ...(["lz4", "zstd", "off"].includes(d.compression) ? [] : [[d.compression, d.compression]])],
-    compLocal ? d.compression : "inherit",
-    (v) => change("Compression", () => (v === "inherit" ? inheritProp(d.name, "compression") : setProp(d.name, "compression", v))));
-
-  const rs = bytesIEC(d.recordsize);
-  const record = select("Record size",
-    [["131072", "128 KiB"], ["1048576", "1 MiB"], ...([131072, 1048576].includes(d.recordsize) ? [] : [[String(d.recordsize), rs]])],
-    String(d.recordsize),
-    (v) => change("Record size", () => setProp(d.name, "recordsize", v)));
-
-  const atime = select("Track access times", [["off", "Off"], ["on", "On"]], d.atime === "on" ? "on" : "off",
-    (v) => change("Access times", () => setProp(d.name, "atime", v)));
-
-  const hasQuota = Number.isFinite(d.quota) && d.quota > 0;
-  const quotaInput = h("input", { class: "input", type: "number", min: "1", step: "1", placeholder: "None", value: hasQuota ? String(Math.round(d.quota / GiB)) : "", "aria-label": "Space limit in GiB", style: { width: "90px" } });
-  quotaInput.addEventListener("change", () => {
-    const gib = num(quotaInput.value);
-    change("Space limit", () => setProp(d.name, "quota", Number.isFinite(gib) && gib > 0 ? `${Math.round(gib)}G` : "none"));
-  });
-
   const acl = String(d.acltype || "off");
   const perm = acl === "off" ? "Unix" : /posix/.test(acl) ? "Unix with ACLs" : acl === "nfsv4" ? "NFSv4" : acl;
+  const hasQuota = Number.isFinite(d.quota) && d.quota > 0;
 
   return h("div", { class: "facts" },
-    row("Compression", h("span", { style: { display: "flex", gap: "8px", alignItems: "center" } }, comp, d.compressratio ? h("span", { class: "muted small", text: ratio(d.compressratio) }) : null),
-      "Shrinks data as it's written. LZ4 is fast and nearly free. Photos and video are already compressed and barely shrink. Applies to new writes."),
-    row("Record size", record, "The largest block ZFS writes. 1 MiB suits big files like media. 128 KiB is the general default. Applies to new writes."),
-    row("Track access times", atime, "Records every time a file is read. Off avoids extra writes."),
-    row("Space limit (GiB)", quotaInput, "The most this dataset, and anything inside it, can use. Leave empty for no limit."),
-    row("Case sensitive", h("span", { text: d.casesensitivity === "insensitive" ? "No" : d.casesensitivity === "mixed" ? "Mixed" : "Yes" }), "Whether Photo.jpg and photo.jpg can both exist. Fixed when the dataset is created."),
-    row("Permissions", acl === "nfsv4" ? h("span", { class: "pill warn", text: perm }) : h("span", { text: perm }),
+    row("Compression", h("span", {}, compName(d.compression), compLocal ? null : h("span", { class: "muted", text: " (inherited)" }),
+      d.compressratio && num(d.compressratio) > 1.005 ? h("span", { class: "muted", text: `, ${ratio(d.compressratio)} smaller` }) : null),
+    "Shrinks data as it's written. LZ4 is fast and nearly free. Photos and video are already compressed and barely shrink."),
+    row("Record size", bytesIEC(d.recordsize), "The largest block ZFS writes. 1 MiB suits big files like media. 128 KiB is the default."),
+    row("Track access times", d.atime === "on" ? "On" : "Off", "Records every time a file is read. Off avoids extra writes."),
+    row("Space limit", hasQuota ? bytesIEC(d.quota) : "None", "The most this dataset, and anything inside it, can use."),
+    row("Case sensitive", d.casesensitivity === "insensitive" ? "No" : d.casesensitivity === "mixed" ? "Mixed" : "Yes", "Whether Photo.jpg and photo.jpg can both exist. Fixed when the dataset is created."),
+    row("Permissions", acl === "nfsv4" ? h("span", { class: "pill warn", text: perm }) : perm,
       acl === "nfsv4" ? null : "How file permissions are stored. Unix works with Samba and containers."),
-    acl === "nfsv4" ? h("div", { class: "muted small", style: { display: "flex", gap: "8px", alignItems: "center", paddingTop: "8px" } },
+    acl === "nfsv4" ? h("div", { class: "muted small", style: { display: "flex", gap: "8px", alignItems: "center", padding: "8px 0" } },
       "NFSv4 permissions come from TrueNAS and don't work on Proxmox.",
-      info("Switch to Unix permissions with ACLs. Existing files keep their owners.", `zfs set acltype=posixacl xattr=sa ${d.name}`)) : null);
+      info("Switch to Unix permissions with ACLs. Existing files keep their owners.", `zfs set acltype=posixacl xattr=sa ${d.name}`)) : null,
+    d.encryption && d.encryption !== "off" ? row("Encryption", d.locked ? h("span", { class: "pill warn", text: "Locked" }) : d.encryption.toUpperCase(),
+      d.locked ? "The key isn't loaded, so the files can't be read until it is." : "Set when the dataset was created.") : null,
+    h("div", { style: { paddingTop: "10px" } }, linkButton("Edit settings", () => editDialog(d, list, ctx))));
+}
+
+function compName(c) {
+  return { lz4: "LZ4", zstd: "ZSTD", off: "Off", on: "On" }[c] || String(c || "—").toUpperCase();
+}
+
+function editDialog(d, list, ctx) {
+  const compLocal = d.depth === 0 || d.local.has("compression");
+  const parentDs = list.find((x) => x.name === d.name.slice(0, d.name.lastIndexOf("/")));
+  const compOpts = [...(d.depth > 0 ? [["inherit", `Same as parent (${compName(parentDs ? parentDs.compression : "")})`]] : []), ["lz4", "LZ4 (fast)"], ["zstd", "ZSTD (smaller)"], ["off", "Off"]];
+  if (compLocal && !compOpts.some(([v]) => v === d.compression)) compOpts.push([d.compression, compName(d.compression)]);
+  const comp = h("select", { class: "sel", "aria-label": "Compression" }, compOpts.map(([v, t]) => h("option", { value: v, text: t, selected: v === (compLocal ? d.compression : "inherit") })));
+  const rsOpts = [["131072", "128 KiB (default)"], ["1048576", "1 MiB (large files)"]];
+  if (!rsOpts.some(([v]) => Number(v) === d.recordsize)) rsOpts.push([String(d.recordsize), bytesIEC(d.recordsize)]);
+  const record = h("select", { class: "sel", "aria-label": "Record size" }, rsOpts.map(([v, t]) => h("option", { value: v, text: t, selected: Number(v) === d.recordsize })));
+  const atime = h("select", { class: "sel", "aria-label": "Track access times" }, [["off", "Off"], ["on", "On"]].map(([v, t]) => h("option", { value: v, text: t, selected: v === (d.atime === "on" ? "on" : "off") })));
+  const hasQuota = Number.isFinite(d.quota) && d.quota > 0;
+  const limit = h("input", { class: "input", type: "number", min: "1", step: "1", placeholder: "No limit", value: hasQuota ? String(Math.round(d.quota / GiB)) : "", "aria-label": "Space limit in GiB" });
+
+  modal({
+    title: `Settings for ${d.name.split("/").pop()}`,
+    intro: "Compression and record size apply to data written from now on.",
+    body: [field("Compression", comp), field("Record size", record), field("Track access times", atime), field("Space limit (GiB)", limit, "Leave empty for no limit")],
+    onConfirm: () => {
+      const gib = num(limit.value);
+      if (limit.value && !(gib > 0)) return "Space limit must be a number of GiB, or empty";
+      if (gib > 0 && gib * GiB < d.used) return `${d.name.split("/").pop()} already uses ${bytesIEC(d.used)}, more than that limit`;
+      const ops = [];
+      const compNow = compLocal ? d.compression : "inherit";
+      if (comp.value !== compNow) ops.push(() => (comp.value === "inherit" ? inheritProp(d.name, "compression") : setProp(d.name, "compression", comp.value)));
+      if (Number(record.value) !== d.recordsize) ops.push(() => setProp(d.name, "recordsize", record.value));
+      if (atime.value !== (d.atime === "on" ? "on" : "off")) ops.push(() => setProp(d.name, "atime", atime.value));
+      const quotaNew = gib > 0 ? Math.round(gib) * GiB : 0;
+      if (quotaNew !== (hasQuota ? Math.round(d.quota / GiB) * GiB : 0)) ops.push(() => setProp(d.name, "quota", quotaNew ? `${Math.round(gib)}G` : "none"));
+      if (ops.length) ctx.act(`Saving settings for ${d.name.split("/").pop()}`, async () => { for (const op of ops) await op(); return "Settings saved"; }, ["datasets"]);
+      return null;
+    },
+  });
 }
 
 function usedByDetail(d) {
@@ -255,11 +282,19 @@ function connect(d, model) {
 function remove(d, list) {
   const u = d.usedBy;
   const users = [...u.smb.map((s) => `SMB share ${s.name}`), ...(u.nfs ? ["NFS"] : []), ...u.storage.map((s) => `Proxmox backups (${s.id})`), ...u.containers.filter((c) => c.ct.id !== sambaId).map((c) => `CT ${c.ct.id} ${c.ct.name}`)];
-  const inside = list.filter((x) => x.name.startsWith(`${d.name}/`)).length;
-  const text = users.length
-    ? `Still used by ${users.join(", ")}. Stop using it there first.`
-    : `Deletes ${d.name}${inside ? `, the ${inside} dataset${inside === 1 ? "" : "s"} inside it` : ""}, all files and all snapshots. This can't be undone. Run it yourself in the Proxmox Shell:`;
-  return h("div", { class: "line", style: { borderTop: "1px solid var(--line)", borderBottom: "none" } },
-    h("span", { class: "muted", text: "Delete this dataset" }),
-    info(text, users.length ? null : `zfs destroy -r ${d.name}`));
+  const inside = list.filter((x) => x.name.startsWith(`${d.name}/`));
+  const open = () => {
+    if (users.length) {
+      modal({ title: `Delete ${d.name}`, intro: `It's still used by ${users.join(", ")}. Stop using it there first.`, confirmLabel: "OK", body: [] });
+      return;
+    }
+    const cmd = `zfs destroy -r ${d.name}`;
+    modal({
+      title: `Delete ${d.name}`,
+      intro: `This deletes ${d.name}${inside.length ? ` and the ${inside.length} dataset${inside.length === 1 ? "" : "s"} inside it` : ""}, with all files and snapshots. It can't be undone, so the dashboard doesn't do it. If you're sure, run this in the Proxmox Shell:`,
+      confirmLabel: "Done",
+      body: [h("div", { class: "code" }, h("span", { text: cmd }), copyButton(cmd))],
+    });
+  };
+  return h("div", { style: { borderTop: "1px solid var(--line)", paddingTop: "14px" } }, linkButton("Delete dataset", open, "danger"));
 }

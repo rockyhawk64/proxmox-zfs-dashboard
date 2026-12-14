@@ -28,9 +28,13 @@ function banner(pools) {
   const scanning = pools.filter((p) => p.scan && p.scan.running);
   const parts = unhealthy.map((p) => {
     const drives = poolDrives(p);
-    const off = drives.filter((d) => String(d.state).toUpperCase() !== "ONLINE");
-    const kinds = [...new Set(off.map((d) => titleState(d.state).toLowerCase()))].join(", ");
-    return off.length ? `${p.name} has ${off.length} of ${drives.length} drives ${kinds}` : `${p.name} is ${titleState(p.state).toLowerCase()}`;
+    const off = drives.filter((d) => !["ONLINE", "AVAIL", "INUSE"].includes(String(d.state).toUpperCase()));
+    const counts = {};
+    for (const d of off) { const k = titleState(d.state).toLowerCase(); counts[k] = (counts[k] || 0) + 1; }
+    const detail = Object.entries(counts).map(([k, n]) => `${n} drive${n === 1 ? "" : "s"} ${k}`).join(", ");
+    const state = titleState(p.state).toLowerCase();
+    if (String(p.state).toUpperCase() === "DEGRADED" && off.length) return `${p.name} has ${detail}`;
+    return off.length ? `${p.name} is ${state}, with ${detail}` : `${p.name} is ${state}`;
   });
   for (const p of scanning) {
     const what = p.scan.kind === "resilver" ? "copying data" : "scrubbing";

@@ -1,7 +1,7 @@
 // ZFS Dashboard — app shell: tabs, pool switch, loading and refreshing.
 
 /* global cockpit */
-import { h } from "./util.js";
+import { h, iconButton } from "./util.js";
 import { loadAll } from "./data/index.js";
 import { renderOverview } from "./views/overview.js";
 import { renderDatasets } from "./views/datasets.js";
@@ -24,9 +24,7 @@ const TABS = [
 ];
 
 const REFRESH_MS = 60_000;
-const state = { tab: "overview", pool: null, dataset: null, drive: null, snapDataset: null, newDataset: false, addPerson: false, pwFor: null };
-let toast = null;
-let toastTimer = null;
+const state = { tab: "overview", pool: null, dataset: null, drive: null, snapDataset: null };
 let busy = false;
 let model = null;
 let loading = false;
@@ -49,23 +47,24 @@ const ctx = {
   pool: null,
   render: () => render(),
   set(patch) { Object.assign(state, patch); save(); render(); },
-  // Run a change on the server with visible progress, then reload everything.
-  async act(label, fn) {
-    if (busy) return;
+  // Run a change on the server with a progress message, then reload what it touched
+  // (reload: list of sources, see data/index.js) or everything.
+  async act(label, fn, reload = null) {
+    if (busy) { toast("bad", "Another change is still running. Try again in a moment."); return; }
     busy = true;
-    showToast("info", `${label}…`, 0);
+    const t = toast("info", `${label}…`, 0);
     try {
       const result = await fn();
-      showToast("ok", typeof result === "string" ? result : `${label}: done`);
+      t.update("ok", typeof result === "string" ? result : `${label}: done`);
     } catch (err) {
-      showToast("bad", `${label} failed: ${String((err && (err.message || err.problem)) || err)}`, 0);
+      t.update("bad", `${label} failed: ${String((err && (err.message || err.problem)) || err).trim()}`, 0);
     }
     busy = false;
-    await refresh();
+    clearSnapshotCache();
+    await refresh(reload);
   },
   go(tab, opts = {}) {
     state.tab = tab;
-    state.newDataset = false; state.addPerson = false; state.pwFor = null;
     if (opts.pool) state.pool = opts.pool;
     if (opts.drive) state.drive = opts.drive;
     if (opts.dataset) state.dataset = opts.dataset;
@@ -75,20 +74,34 @@ const ctx = {
   },
 };
 
-function showToast(level, text, ms = 6000) {
-  toast = { level, text };
-  clearTimeout(toastTimer);
-  if (ms) toastTimer = setTimeout(() => { toast = null; render(); }, ms);
-  render();
+// Messages stack in the bottom-right corner, over the page, so nothing moves.
+const toastArea = h("div", { class: "toasts", "aria-live": "polite" });
+document.body.append(toastArea);
+function toast(level, text, ms = 5000) {
+  const msg = h("span", { text });
+  const el = h("div", { class: `toast ${level}`, role: "status" }, msg);
+  const close = () => el.remove();
+  el.append(iconButton("x", "Dismiss", close));
+  toastArea.append(el);
+  let timer = ms ? setTimeout(close, ms) : null;
+  return {
+    update(lvl, t, after = 5000) {
+      el.className = `toast ${lvl}`;
+      msg.textContent = t;
+      clearTimeout(timer);
+      timer = after ? setTimeout(close, after) : null;
+    },
+  };
 }
+ctx.toast = toast;
 
-async function refresh() {
+async function refresh(only = null) {
   if (loading) return;
-  clearSnapshotCache();
+  if (!only) clearSnapshotCache();
   loading = true;
   render();
   try {
-    model = await loadAll();
+    model = await loadAll(only ? model : null, only);
     lastError = null;
   } catch (err) {
     lastError = String((err && err.message) || err);
@@ -107,7 +120,7 @@ function render() {
     h("div", {}, h("h1", { text: tab.label }), h("div", { class: "subtitle", text: tab.sub })),
     h("div", { style: { display: "flex", alignItems: "center", gap: "12px" } },
       model ? h("span", { class: "muted small", text: loading ? "Refreshing…" : `Updated ${model.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` }) : null,
-      h("button", { class: "btn", type: "button", text: "Refresh", disabled: loading, onclick: refresh })));
+      h("button", { class: "btn", type: "button", text: "Refresh", disabled: loading, onclick: () => refresh() })));
 
   const tabs = h("nav", { class: "tabs", "aria-label": "Sections" },
     TABS.map((t) => t.divider
@@ -129,11 +142,7 @@ function render() {
   if (!model) body = h("div", { class: "loading", text: lastError ? `Couldn't load: ${lastError}` : "Loading…" });
   else body = pageFor(tab.id);
 
-  const toastEl = toast ? h("div", { class: `toast ${toast.level}`, role: "status" },
-    h("span", { text: toast.text }),
-    h("button", { class: "btn sm", type: "button", text: "Dismiss", onclick: () => { toast = null; render(); } })) : null;
-
-  root.replaceChildren(header, h("div", { class: "tabbar" }, tabs, picker), ...(toastEl ? [toastEl] : []), ...[].concat(body).filter(Boolean));
+  root.replaceChildren(header, h("div", { class: "tabbar" }, tabs, picker), ...[].concat(body).filter(Boolean));
 }
 
 function pageFor(id) {
@@ -158,8 +167,12 @@ cockpit.transport.wait(() => {
   refresh();
   // Auto-refresh only on read-only pages, so it never wipes something you are editing.
   // Backups also refresh while a backup is running, to follow its progress.
+  // Running backups refresh faster, so their progress moves.
+  let ticks = 0;
   setInterval(() => {
-    if (document.hidden) return;
-    if (["overview", "drives"].includes(state.tab) || (state.tab === "backups" && backupsRunning(model))) refresh();
-  }, REFRESH_MS);
+    ticks++;
+    if (document.hidden || busy || loading || document.querySelector(".overlay")) return;
+    if (state.tab === "backups" && backupsRunning(model)) refresh(["usb", "pveBackups"]);
+    else if (ticks % 4 === 0 && ["overview", "drives"].includes(state.tab)) refresh();
+  }, REFRESH_MS / 4);
 });

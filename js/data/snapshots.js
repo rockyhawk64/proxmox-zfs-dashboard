@@ -111,10 +111,15 @@ export async function listSnapshots(dataset) {
   }).reverse();
 }
 
-export async function takeSnapshot(dataset) {
+export function defaultSnapshotName() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, "0");
-  const name = `manual-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  return `manual-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+export const SNAPSHOT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
+
+export async function takeSnapshot(dataset, name = defaultSnapshotName()) {
   await run(["zfs", "snapshot", `${dataset}@${name}`]);
   return name;
 }

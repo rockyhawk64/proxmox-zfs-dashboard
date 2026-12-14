@@ -16,22 +16,25 @@ export async function loadSamba(pve, config) {
   const found = [];
   await Promise.all(running.map(async (ct) => {
     const out = await logged(`samba check CT ${ct.id}`,
-      run(["sh", "-c", `pct exec ${Number(ct.id)} -- test -f ${CONF} && echo yes || echo no`])).catch(() => "no");
+      run(["sh", "-c", `timeout 15 pct exec ${Number(ct.id)} -- test -f ${CONF} && echo yes || echo no`])).catch(() => "no");
     if (out.trim() === "yes") found.push(ct);
   }));
   found.sort((a, b) => a.id - b.id);
+  // The container picked before is stopped: say so instead of quietly using another one.
+  const chosen = containers.find((c) => c.id === Number(config && config.sambaContainer));
+  if (chosen && chosen.status !== "running") return { container: null, stopped: chosen, candidates: found, users: [], shares: [] };
   if (!found.length) return { container: null, candidates: [], users: [], shares: [] };
 
   const ct = found.find((c) => c.id === Number(config && config.sambaContainer)) || found[0];
   const script = `pdbedit -L 2>/dev/null; echo @@; getent group; echo @@; getent passwd; echo @@; hostname -I; echo @@; cat ${CONF}`;
-  const out = await logged(`samba CT ${ct.id}`, run(["pct", "exec", String(ct.id), "--", "sh", "-c", script]));
+  const out = await logged(`samba CT ${ct.id}`, run(["timeout", "30", "pct", "exec", String(ct.id), "--", "sh", "-c", script]));
   const [pdb = "", grp = "", pw = "", ipText = "", conf = ""] = out.split(/\n?@@\n/);
 
   const passwd = new Map();
   for (const l of pw.split("\n")) { const p = l.split(":"); if (p.length > 3) passwd.set(p[0], { uid: Number(p[2]), gid: Number(p[3]) }); }
   const groups = new Map();
   for (const l of grp.split("\n")) { const p = l.split(":"); if (p.length > 3) groups.set(p[0], { gid: Number(p[2]), members: p[3] ? p[3].split(",").filter(Boolean) : [] }); }
-  const users = pdb.split("\n").map((l) => l.split(":")[0].trim()).filter(Boolean).sort().map((name) => ({ name }));
+  const users = pdb.split("\n").map((l) => l.split(":")[0].trim()).filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((name) => ({ name }));
 
   const pending = await logged(`pending CT ${ct.id}`, run(["pvesh", "get", `/nodes/${pve.node}/lxc/${ct.id}/pending`, "--output-format", "json"]))
     .then((t) => JSON.parse(t)).catch(() => []);
@@ -162,16 +165,28 @@ function applyAccess(s, access) {
   setKey(s, "read only", "no", ["writeable", "writable"]);
 }
 
-export function setAccess(samba, shareName, user, level) {
-  const share = samba.shares.find((s) => s.name === shareName);
-  const access = Object.fromEntries(samba.users.map((u) => [u.name, accessOf(share, u.name, samba)]));
-  access[user] = level;
-  return editShares(samba, (ini) => applyAccess(section(ini, shareName), access));
+// Apply several access changes in one smb.conf write: [{ share, user, level }].
+// extraUsers: people just added, who aren't in samba.users yet.
+export function setAccessBatch(samba, changes, extraUsers = []) {
+  const people = [...samba.users.map((u) => u.name), ...extraUsers];
+  const byShare = new Map();
+  for (const c of changes) {
+    if (!byShare.has(c.share)) {
+      const share = samba.shares.find((s) => s.name === c.share);
+      byShare.set(c.share, Object.fromEntries(people.map((u) => [u, extraUsers.includes(u) ? "none" : accessOf(share, u, samba)])));
+    }
+    byShare.get(c.share)[c.user] = c.level;
+  }
+  if (!byShare.size) return Promise.resolve();
+  return editShares(samba, (ini) => { for (const [name, access] of byShare) applyAccess(section(ini, name), access); });
 }
 
-export async function addShare(samba, pve, dataset, name, everyone) {
+export const SHARE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$/;
+export const USER_NAME_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
+
+export async function addShare(samba, pve, dataset, name, access) {
   const ct = samba.container;
-  if (!/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$/.test(name)) throw new Error("Use letters, numbers, spaces, dots, dashes or underscores for the share name");
+  if (!SHARE_NAME_RE.test(name)) throw new Error("Use letters, numbers, spaces, dots, dashes or underscores for the share name");
   if (samba.shares.some((s) => s.name.toLowerCase() === name.toLowerCase())) throw new Error(`A share called ${name} already exists`);
 
   // Make the dataset visible inside the Samba container, unless a bind mount already covers it.
@@ -194,7 +209,7 @@ export async function addShare(samba, pve, dataset, name, everyone) {
   await editShares(samba, (ini) => {
     const s = { name, lines: [`\tpath = ${ctPath}`] };
     ini.sections.push(s);
-    applyAccess(s, Object.fromEntries(samba.users.map((u) => [u.name, everyone ? "rw" : "none"])));
+    applyAccess(s, Object.fromEntries(samba.users.map((u) => [u.name, access[u.name] || "none"])));
     if (hasFilesUser) {
       setKey(s, "force user", FILES_USER);
       setKey(s, "force group", FILES_USER);
@@ -219,10 +234,8 @@ export function restartContainer(samba) {
   return run(["pct", "reboot", String(samba.container.id)]);
 }
 
-const NAME_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
-
 export async function addUser(samba, name, password) {
-  if (!NAME_RE.test(name)) throw new Error("Names are lowercase letters, numbers, - or _, starting with a letter");
+  if (!USER_NAME_RE.test(name)) throw new Error("Names are lowercase letters, numbers, - or _, starting with a letter");
   if (!password) throw new Error("Enter a password");
   if (samba.users.some((u) => u.name === name)) throw new Error(`${name} already exists`);
   const script = `id -u "$1" >/dev/null 2>&1 || useradd -M -s /usr/sbin/nologin "$1"
@@ -265,4 +278,19 @@ export function nfsMode(value) {
 export function setNfs(dataset, mode, subnet) {
   const value = mode === "off" ? "off" : `${mode}=@${subnet}`;
   return run(["zfs", "set", `sharenfs=${value}`, dataset]);
+}
+
+export function startContainer(id) {
+  return run(["pct", "start", String(id)]);
+}
+
+// Rough password strength, 0–4, for the meter in the password dialogs.
+export function passwordScore(pw) {
+  if (!pw) return 0;
+  let score = 0;
+  if (pw.length >= 8) score++;
+  if (pw.length >= 12) score++;
+  if (pw.length >= 16) score++;
+  if ([/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(pw)).length >= 3 || /\s/.test(pw.trim())) score++;
+  return Math.max(1, Math.min(4, score));
 }

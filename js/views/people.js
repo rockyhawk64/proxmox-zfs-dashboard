@@ -1,123 +1,195 @@
-// People & sharing: Samba logins, what each person can open, SMB shares, and NFS exports.
+// People & sharing: Samba sign-ins and what each person can open, SMB shares, and NFS exports.
+// Every change goes through a dialog, so nothing changes from a single stray click.
 
-import { h, info, copyButton } from "../util.js";
-import { accessOf, ownerProblem, setAccess, addShare, removeShare, restartContainer, addUser, setPassword, removeUser, nfsMode, setNfs, FILES_USER } from "../data/samba.js";
+import { h, info, copyButton, icon, iconButton, linkButton, modal, field, passwordInput } from "../util.js";
+import {
+  accessOf, ownerProblem, setAccessBatch, addShare, removeShare, restartContainer, startContainer, addUser, setPassword, removeUser,
+  nfsMode, setNfs, passwordScore, FILES_USER, SHARE_NAME_RE, USER_NAME_RE,
+} from "../data/samba.js";
 import { saveConfig } from "../data/config.js";
 
 const LEVELS = [["none", "No access"], ["r", "Read only"], ["rw", "Read & write"]];
+const LEVEL_TEXT = { r: "Read only", rw: "Read & write" };
+const SAMBA = ["samba", "pve"];
+let filter = "";
 
 export function renderPeople(model, ctx) {
   const samba = model.samba;
-  const datasets = model.datasets.filter((d) => d.depth > 0);
+  const ready = Boolean(samba && samba.container);
   return [
-    samba && samba.container ? sambaHeader(samba, ctx) : noSamba(samba),
-    samba && samba.container && ctx.state.addPerson ? addPersonForm(samba, ctx) : null,
-    samba && samba.container ? peopleCards(samba, ctx) : null,
-    samba && samba.container ? sharesCard(samba, model, datasets, ctx) : null,
-    nfsCard(model, datasets, ctx),
+    ready ? peopleCard(samba, ctx) : null,
+    sharesCard(samba, model, ctx),
+    nfsCard(model, ctx),
   ];
 }
 
-function confirmButton(label, confirmLabel, onConfirm) {
-  let armed = false;
-  let timer = null;
-  const btn = h("button", { class: "btn sm danger", type: "button", text: label });
-  btn.addEventListener("click", () => {
-    if (armed) { clearTimeout(timer); onConfirm(); return; }
-    armed = true;
-    btn.textContent = confirmLabel;
-    btn.classList.add("confirm");
-    timer = setTimeout(() => { armed = false; btn.textContent = label; btn.classList.remove("confirm"); }, 4000);
+// ---------- Shared bits ----------
+
+function accessSelect(label, value) {
+  return h("select", { class: "sel", "aria-label": label }, LEVELS.map(([v, t]) => h("option", { value: v, text: t, selected: v === value })));
+}
+
+function strength(pwInput) {
+  const meter = h("div", { class: "meter", "aria-hidden": "true" }, h("span"), h("span"), h("span"), h("span"));
+  const words = ["", "Weak", "Okay", "Good", "Strong"];
+  const label = h("span", { class: "field-hint", text: "Use 8 or more characters. A few random words is easy to remember and hard to guess." });
+  pwInput.addEventListener("input", () => {
+    const sc = passwordScore(pwInput.value);
+    meter.className = `meter ${sc ? `s${sc}` : ""}`.trim();
+    label.textContent = sc ? (sc < 3 ? `${words[sc]}. Longer is better: a few random words works well.` : words[sc]) : "Use 8 or more characters. A few random words is easy to remember and hard to guess.";
   });
-  return btn;
+  return h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } }, meter, label);
 }
 
-function noSamba(samba) {
-  return h("section", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: "SMB sharing" }),
-      info("The dashboard looks in every running container for /etc/samba/smb.conf. The README has the steps for setting one up.", null)),
-    h("div", { class: "muted", text: samba ? "No running container has Samba set up." : "Couldn't check containers for Samba." }));
-}
-
-function sambaHeader(samba, ctx) {
-  const ct = samba.container;
-  const others = samba.candidates.filter((c) => c.id !== ct.id);
-  const address = samba.ip ? `\\\\${samba.ip}` : null;
-  return h("section", { class: "card", style: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "16px" } },
-    h("div", {},
-      h("h2", { text: "SMB sharing" }),
-      h("div", { class: "muted small", style: { marginTop: "4px" }, text: `Samba in container ${ct.id} ${ct.name}` })),
-    h("div", { style: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
-      address ? h("div", { class: "code" }, h("span", { text: address }), copyButton(address)) : null,
-      others.length ? h("select", {
-        class: "sel", "aria-label": "Samba container",
-        onchange: (e) => ctx.act("Switching Samba container", async () => { await saveConfig({ sambaContainer: Number(e.target.value) }); return "Samba container changed"; }),
-      }, h("option", { value: String(ct.id), text: `Change container`, selected: true }), others.map((c) => h("option", { value: String(c.id), text: `${c.id} ${c.name}` }))) : null,
-      h("button", { class: "btn primary", type: "button", text: "Add person", onclick: () => ctx.set({ addPerson: true }) })));
-}
-
-function addPersonForm(samba, ctx) {
-  const name = h("input", { class: "input", type: "text", placeholder: "e.g. sam", autocomplete: "off", "aria-label": "Name" });
-  const pw = h("input", { class: "input", type: "password", autocomplete: "new-password", "aria-label": "Password" });
-  const show = h("button", { class: "btn sm", type: "button", text: "Show", onclick: () => { pw.type = pw.type === "password" ? "text" : "password"; show.textContent = pw.type === "password" ? "Show" : "Hide"; } });
-  setTimeout(() => name.focus(), 0);
-  const submit = () => {
-    const n = name.value.trim().toLowerCase();
-    const p = pw.value;
-    ctx.act(`Adding ${n || "person"}`, async () => {
-      await addUser(samba, n, p);
-      ctx.set({ addPerson: false });
-      return `${n} added. Give them access to shares below.`;
-    });
+function passwordFields() {
+  const pw = passwordInput("Password");
+  const again = passwordInput("Confirm password");
+  return {
+    nodes: [field("Password", pw.el), strength(pw.input), field("Confirm password", again.el)],
+    check: () => (!pw.input.value ? "Enter a password" : pw.input.value !== again.input.value ? "The two passwords don't match" : null),
+    value: () => pw.input.value,
   };
-  return h("section", { class: "card", style: { padding: "22px" } },
-    h("div", { class: "card-head" }, h("h2", { text: "Add person" })),
-    h("div", { class: "form-grid" },
-      h("label", { class: "field" }, h("span", { text: "Name (what they type to sign in)" }), name),
-      h("label", { class: "field" }, h("span", { text: "Password" }), h("div", { style: { display: "flex", gap: "8px" } }, pw, show))),
-    h("div", { style: { display: "flex", gap: "8px", marginTop: "16px" } },
-      h("button", { class: "btn primary", type: "button", text: "Add", onclick: submit }),
-      h("button", { class: "btn", type: "button", text: "Cancel", onclick: () => ctx.set({ addPerson: false }) })));
 }
 
-function peopleCards(samba, ctx) {
-  if (!samba.users.length) {
-    return h("section", { class: "card empty", text: "No one can sign in yet. Add a person to get started." });
-  }
-  const shares = samba.shares;
-  return h("section", { class: "people" }, samba.users.map((u) => {
-    const count = shares.filter((s) => accessOf(s, u.name, samba) !== "none").length;
-    const pwOpen = ctx.state.pwFor === u.name;
-    const pw = h("input", { class: "input", type: "password", autocomplete: "new-password", "aria-label": `New password for ${u.name}`, style: { flex: "1" } });
-    return h("div", { class: "person" },
-      h("div", { class: "person-head" },
-        h("span", { class: "avatar", text: u.name.charAt(0).toUpperCase() }),
-        h("div", { style: { flex: "1" } }, h("b", { text: u.name }), h("div", { class: "muted small", text: `${count} of ${shares.length} share${shares.length === 1 ? "" : "s"}` }))),
-      shares.length ? shares.map((s) => {
-        const sel = h("select", { class: "sel", "aria-label": `${u.name} on ${s.name}`, disabled: s.usesGroups },
-          LEVELS.map(([v, t]) => h("option", { value: v, text: t, selected: v === accessOf(s, u.name, samba) })));
-        sel.addEventListener("change", () => ctx.act(`Updating ${u.name} on ${s.name}`, async () => { await setAccess(samba, s.name, u.name, sel.value); return "Access updated"; }));
-        return h("div", { class: "access" },
-          h("span", {}, s.name, s.usesGroups ? h("span", { class: "muted small", text: "  set by groups in smb.conf" }) : null),
-          sel);
-      }) : h("div", { class: "muted small", text: "No shares yet" }),
-      pwOpen ? h("div", { style: { display: "flex", gap: "8px", marginTop: "4px" } }, pw,
-        h("button", { class: "btn sm primary", type: "button", text: "Save", onclick: () => ctx.act(`Changing ${u.name}'s password`, async () => { await setPassword(samba, u.name, pw.value); ctx.set({ pwFor: null }); return "Password changed"; }) }),
-        h("button", { class: "btn sm", type: "button", text: "Cancel", onclick: () => ctx.set({ pwFor: null }) })) : null,
-      h("div", { style: { display: "flex", gap: "8px", marginTop: "4px" } },
-        pwOpen ? null : h("button", { class: "btn sm", type: "button", text: "Change password", onclick: () => ctx.set({ pwFor: u.name }) }),
-        h("span", { style: { flex: "1" } }),
-        confirmButton("Remove", "Confirm remove", () => ctx.act(`Removing ${u.name}`, async () => { await removeUser(samba, u.name); return `${u.name} removed. Their files are untouched.`; }))));
-  }));
+function accessRows(rows) {
+  return h("div", { class: "access-grid" }, rows.map(([label, sel]) => h("div", { class: "access" }, h("span", { text: label }), sel)));
 }
+
+// ---------- People ----------
+
+function peopleCard(samba, ctx) {
+  const users = samba.users.filter((u) => !filter || u.name.includes(filter.toLowerCase()));
+  const search = samba.users.length > 8 ? h("input", { class: "input search", type: "search", placeholder: "Find a person", value: filter, "aria-label": "Find a person" }) : null;
+  if (search) search.addEventListener("input", () => { filter = search.value.trim(); ctx.render(); setTimeout(() => { const el = document.querySelector(".search"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0); });
+
+  return h("section", { class: "card" },
+    h("div", { class: "card-head" },
+      h("div", {}, h("h2", { text: "People" }), h("div", { class: "muted small", style: { marginTop: "4px" }, text: "Sign-ins for SMB shares" })),
+      h("div", { style: { display: "flex", gap: "10px", alignItems: "center" } }, search,
+        h("button", { class: "btn primary", type: "button", onclick: () => addPersonDialog(samba, ctx) }, icon("plus"), "Add person"))),
+    !samba.users.length ? h("div", { class: "empty", text: "No one can sign in yet." })
+      : !users.length ? h("div", { class: "empty", text: "No one matches." })
+        : h("div", { class: "people" }, users.map((u) => personCard(u, samba, ctx))));
+}
+
+function personCard(u, samba, ctx) {
+  const access = samba.shares.map((s) => [s, accessOf(s, u.name, samba)]);
+  const open = access.filter(([, a]) => a !== "none");
+  return h("div", { class: "person" },
+    h("div", { class: "person-head" },
+      h("span", { class: "avatar", text: u.name.charAt(0).toUpperCase() }),
+      h("div", { style: { flex: "1", minWidth: "0" } }, h("b", { text: u.name }),
+        h("div", { class: "muted small", text: samba.shares.length ? `${open.length} of ${samba.shares.length} share${samba.shares.length === 1 ? "" : "s"}` : "No shares yet" })),
+      iconButton("trash", `Remove ${u.name}`, () => removePersonDialog(u, samba, ctx), "danger")),
+    open.length ? h("div", {}, open.map(([s, a]) => h("div", { class: "access" }, h("span", { text: s.name }), h("span", { class: "muted small", text: LEVEL_TEXT[a] })))) : null,
+    h("div", { style: { display: "flex", gap: "16px", marginTop: "2px" } },
+      samba.shares.length ? linkButton("Edit access", () => editPersonDialog(u, samba, ctx)) : null,
+      linkButton("Change password", () => passwordDialog(u, samba, ctx))));
+}
+
+function addPersonDialog(samba, ctx) {
+  const name = h("input", { class: "input", type: "text", autocomplete: "off", placeholder: "e.g. sam", "aria-label": "Name" });
+  const pw = passwordFields();
+  const sels = samba.shares.map((s) => [s.name, accessSelect(`Access to ${s.name}`, "none")]);
+  modal({
+    title: "Add person",
+    confirmLabel: "Add person",
+    body: [
+      field("Name", name, "What they type to sign in. Lowercase letters, numbers, - and _."),
+      ...pw.nodes,
+      sels.length ? h("div", {}, h("div", { class: "field-label", style: { fontSize: "13px", marginBottom: "4px" }, text: "Access" }), accessRows(sels)) : null,
+    ],
+    onConfirm: () => {
+      const n = name.value.trim().toLowerCase();
+      if (!USER_NAME_RE.test(n)) return "Names are lowercase letters, numbers, - or _, starting with a letter, up to 32 characters.";
+      if (samba.users.some((u) => u.name === n)) return `${n} already exists.`;
+      const problem = pw.check();
+      if (problem) return problem;
+      const password = pw.value();
+      const changes = sels.map(([share, sel]) => ({ share, user: n, level: sel.value })).filter((c) => c.level !== "none");
+      ctx.act(`Adding ${n}`, async () => {
+        await addUser(samba, n, password);
+        await setAccessBatch(samba, changes, [n]);
+        return `${n} added`;
+      }, ["samba"]);
+      return null;
+    },
+  });
+}
+
+function editPersonDialog(u, samba, ctx) {
+  const sels = samba.shares.map((s) => {
+    const sel = accessSelect(`${u.name} on ${s.name}`, accessOf(s, u.name, samba));
+    if (s.usesGroups) sel.disabled = true;
+    return [s, sel];
+  });
+  const grouped = sels.some(([s]) => s.usesGroups);
+  modal({
+    title: `Access for ${u.name}`,
+    body: [accessRows(sels.map(([s, sel]) => [s.name, sel])),
+      grouped ? h("div", { class: "field-hint", text: "Greyed-out shares use groups in smb.conf, so they're changed there." }) : null],
+    onConfirm: () => {
+      const changes = sels.filter(([s, sel]) => !s.usesGroups && sel.value !== accessOf(s, u.name, samba)).map(([s, sel]) => ({ share: s.name, user: u.name, level: sel.value }));
+      if (changes.length) ctx.act(`Updating access for ${u.name}`, async () => { await setAccessBatch(samba, changes); return "Access updated"; }, ["samba"]);
+      return null;
+    },
+  });
+}
+
+function passwordDialog(u, samba, ctx) {
+  const pw = passwordFields();
+  modal({
+    title: `New password for ${u.name}`,
+    confirmLabel: "Change password",
+    body: pw.nodes,
+    onConfirm: () => {
+      const problem = pw.check();
+      if (problem) return problem;
+      const password = pw.value();
+      ctx.act(`Changing ${u.name}'s password`, async () => { await setPassword(samba, u.name, password); return "Password changed"; }, []);
+      return null;
+    },
+  });
+}
+
+function removePersonDialog(u, samba, ctx) {
+  modal({
+    title: `Remove ${u.name}?`,
+    intro: `${u.name} won't be able to sign in, and they're taken off every share. Their files stay where they are.`,
+    confirmLabel: "Remove",
+    danger: true,
+    onConfirm: () => { ctx.act(`Removing ${u.name}`, async () => { await removeUser(samba, u.name); return `${u.name} removed`; }, ["samba"]); return null; },
+  });
+}
+
+// ---------- SMB shares ----------
 
 function datasetFor(hostPath, datasets) {
   if (!hostPath) return null;
-  return [...datasets].sort((a, b) => b.mountpoint.length - a.mountpoint.length)
-    .find((d) => typeof d.mountpoint === "string" && (hostPath === d.mountpoint || hostPath.startsWith(`${d.mountpoint}/`))) || null;
+  return [...datasets].filter((d) => typeof d.mountpoint === "string" && d.mountpoint.startsWith("/"))
+    .sort((a, b) => b.mountpoint.length - a.mountpoint.length)
+    .find((d) => hostPath === d.mountpoint || hostPath.startsWith(`${d.mountpoint}/`)) || null;
 }
 
-function sharesCard(samba, model, datasets, ctx) {
+function sharesCard(samba, model, ctx) {
+  const head = (sub, right) => h("div", { class: "card-head" },
+    h("div", {}, h("h2", { text: "SMB shares" }), h("div", { class: "muted small", style: { marginTop: "4px" }, text: sub })), right);
+
+  if (!samba) return h("section", { class: "card" }, head("For Windows, Mac and phones"), h("div", { class: "error", text: "Couldn't check containers for Samba. Settings has the details." }));
+  const changer = samba.candidates.length > (samba.container ? 1 : 0) ? linkButton("Change", () => changeContainerDialog(samba, ctx)) : null;
+  if (samba.stopped) {
+    return h("section", { class: "card" }, head("For Windows, Mac and phones", changer),
+      h("div", { class: "line" }, h("span", { text: `The Samba container, ${samba.stopped.id} ${samba.stopped.name}, is stopped.` }),
+        h("button", { class: "btn sm", type: "button", onclick: () => ctx.act(`Starting container ${samba.stopped.id}`, async () => { await startContainer(samba.stopped.id); return "Container started"; }, ["pve", "samba"]) }, icon("play"), "Start")));
+  }
+  if (!samba.container) {
+    return h("section", { class: "card" }, head("For Windows, Mac and phones"),
+      h("div", { class: "line" }, h("span", { class: "muted", text: "No running container has Samba set up." }),
+        info("Install Samba in a container. The dashboard looks in every running container for /etc/samba/smb.conf and uses the first one it finds.", null)));
+  }
+
+  const ct = samba.container;
+  const address = samba.ip ? `\\\\${samba.ip}` : null;
   const rows = samba.shares.map((s) => {
     const ds = datasetFor(s.hostPath, model.datasets);
     const who = samba.users.map((u) => [u.name, accessOf(s, u.name, samba)]).filter(([, a]) => a !== "none");
@@ -125,72 +197,180 @@ function sharesCard(samba, model, datasets, ctx) {
     return h("tr", { style: { cursor: "default" } },
       h("th", { scope: "row", text: s.name }),
       h("td", {}, ds ? ds.name : h("span", { class: "muted", text: s.hostPath || s.path })),
-      h("td", {}, who.length ? who.map(([n, a], i) => [i ? ", " : "", n, a === "r" ? h("span", { class: "muted", text: " (read only)" }) : null]) : h("span", { class: "muted", text: "No one" })),
+      h("td", { title: who.length > 6 ? who.map(([n, a]) => (a === "r" ? `${n} (read only)` : n)).join(", ") : null },
+        !who.length ? h("span", { class: "muted", text: "No one" })
+          : who.length === samba.users.length && who.every(([, a]) => a === "rw") ? "Everyone"
+            : [who.slice(0, 6).map(([n, a], i) => [i ? ", " : "", n, a === "r" ? h("span", { class: "muted", text: " (read only)" }) : null]),
+              who.length > 6 ? h("span", { class: "muted", text: ` and ${who.length - 6} more` }) : null]),
       h("td", {}, h("div", { class: "tags", style: { alignItems: "center" } },
         s.pendingRestart ? [h("span", { class: "pill warn", text: "Restart needed" }),
-          h("button", { class: "btn sm", type: "button", text: "Restart container", onclick: () => ctx.act(`Restarting container ${samba.container.id}`, async () => { await restartContainer(samba); return "Container restarted"; }) })] : null,
+          linkButton("Restart container", () => restartDialog(samba, ctx))] : null,
         owner ? [h("span", { class: "pill warn", text: "Can't write" }),
-          info(`Samba writes as ${FILES_USER}, which is ${samba.filesHost.uid} on the host, but this folder belongs to ${owner.owner}. To hand every file in it to ${FILES_USER}, run:`, owner.command)] : null,
+          info(`Samba writes as ${FILES_USER} (${samba.filesHost.uid} on the host), but this folder belongs to ${owner.owner}. To hand every file in it to ${FILES_USER}, run this in the Proxmox Shell:`, owner.command)] : null,
         s.guest ? h("span", { class: "pill neutral", text: "Guests allowed" }) : null)),
-      h("td", { style: { textAlign: "right" } },
-        confirmButton("Remove", "Confirm remove", () => ctx.act(`Removing share ${s.name}`, async () => { await removeShare(samba, s.name); return `Share ${s.name} removed. The files are untouched.`; }))));
+      h("td", {}, h("div", { class: "actions" },
+        iconButton("pencil", `Edit who can open ${s.name}`, () => editShareDialog(s, samba, ctx)),
+        iconButton("trash", `Remove share ${s.name}`, () => removeShareDialog(s, samba, ctx), "danger"))));
   });
 
-  const sharedPaths = new Set(samba.shares.map((s) => s.hostPath).filter(Boolean));
-  const available = datasets.filter((d) => typeof d.mountpoint === "string" && d.mountpoint.startsWith("/") && !sharedPaths.has(d.mountpoint));
-  const dsSel = h("select", { class: "sel", "aria-label": "Dataset to share" },
-    available.length ? available.map((d) => h("option", { value: d.name, text: d.name })) : h("option", { text: "Every dataset is shared" }));
-  const name = h("input", { class: "input", type: "text", "aria-label": "Share name", value: available[0] ? available[0].name.split("/").pop() : "" });
-  dsSel.addEventListener("change", () => { name.value = dsSel.value.split("/").pop(); });
-  const everyone = h("input", { type: "checkbox", checked: true });
-
-  return h("section", { class: "card", style: { padding: "6px 4px 16px" } },
-    h("div", { class: "card-head", style: { padding: "14px 16px 0" } }, h("h2", { text: "Shares" })),
+  return h("section", { class: "card", style: { padding: "6px 4px 10px" } },
+    h("div", { style: { padding: "14px 16px 0" } },
+      head(`For Windows, Mac and phones. Samba runs in container ${ct.id} ${ct.name}.`,
+        h("div", { style: { display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap" } },
+          changer,
+          address ? h("div", { class: "code" }, h("span", { text: address }), copyButton(address)) : null,
+          h("button", { class: "btn primary", type: "button", onclick: () => addShareDialog(samba, model, ctx) }, icon("plus"), "Add share")))),
     samba.shares.length ? h("div", { class: "tablewrap" },
       h("table", { class: "t" },
         h("thead", {}, h("tr", {},
-          h("th", { scope: "col", text: "Share" }), h("th", { scope: "col", text: "Dataset" }),
-          h("th", { scope: "col", text: "Who can open it" }), h("th", { scope: "col", text: "" }), h("th", { scope: "col", text: "" }))),
-        h("tbody", {}, rows))) : h("div", { class: "empty", text: "No shares yet" }),
-    h("div", { style: { display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap", padding: "12px 16px 0", borderTop: "1px solid var(--line)" } },
-      h("b", { style: { fontSize: "14px" }, text: "Share a dataset" }),
-      dsSel, name,
-      h("label", { class: "check" }, everyone, "Everyone can read & write"),
-      h("button", { class: "btn sm primary", type: "button", text: "Share", disabled: !available.length,
-        onclick: () => {
-          const ds = available.find((d) => d.name === dsSel.value);
-          ctx.act(`Sharing ${ds.name}`, () => addShare(samba, model.pve, ds, name.value.trim(), everyone.checked));
-        } })));
+          h("th", { scope: "col", style: { width: "18%" }, text: "Share" }), h("th", { scope: "col", style: { width: "24%" }, text: "Dataset" }),
+          h("th", { scope: "col", style: { width: "28%" }, text: "Who can open it" }), h("th", { scope: "col", style: { width: "20%" } }), h("th", { scope: "col", style: { width: "10%" } }))),
+        h("tbody", {}, rows))) : h("div", { class: "empty", text: "No shares yet" }));
 }
 
-function nfsCard(model, datasets, ctx) {
+function changeContainerDialog(samba, ctx) {
+  const sel = h("select", { class: "sel", "aria-label": "Samba container" },
+    samba.candidates.map((c) => h("option", { value: String(c.id), text: `${c.id} ${c.name}`, selected: samba.container && c.id === samba.container.id })));
+  modal({
+    title: "Samba container",
+    intro: "These running containers have /etc/samba/smb.conf. Pick the one the dashboard manages.",
+    body: [field("Container", sel)],
+    onConfirm: () => { ctx.act("Switching Samba container", async () => { await saveConfig({ sambaContainer: Number(sel.value) }); return "Samba container changed"; }, ["config", "samba"]); return null; },
+  });
+}
+
+function addShareDialog(samba, model, ctx) {
+  const shared = new Set(samba.shares.map((s) => s.hostPath).filter(Boolean));
+  const available = model.datasets.filter((d) => d.depth > 0 && typeof d.mountpoint === "string" && d.mountpoint.startsWith("/") && !shared.has(d.mountpoint));
+  if (!available.length) {
+    modal({ title: "Add share", intro: "Every dataset is already shared. Create a new dataset first.", confirmLabel: "OK", body: [] });
+    return;
+  }
+  const dsSel = h("select", { class: "sel", "aria-label": "Dataset" }, available.map((d) => h("option", { value: d.name, text: d.name })));
+  const name = h("input", { class: "input", type: "text", "aria-label": "Share name", value: available[0].name.split("/").pop() });
+  dsSel.addEventListener("change", () => { name.value = dsSel.value.split("/").pop(); });
+  const sels = samba.users.map((u) => [u.name, accessSelect(`Access for ${u.name}`, "rw")]);
+  modal({
+    title: "Add share",
+    confirmLabel: "Add share",
+    body: [
+      field("Dataset", dsSel),
+      field("Share name", name, "What people see on the network."),
+      sels.length ? h("div", {}, h("div", { class: "field-label", style: { fontSize: "13px", marginBottom: "4px" }, text: "Who can open it" }), accessRows(sels))
+        : h("div", { class: "field-hint", text: "No one can sign in yet. Add people first, or give them access later." }),
+    ],
+    onConfirm: () => {
+      const n = name.value.trim();
+      if (!SHARE_NAME_RE.test(n)) return "Share names use letters, numbers, spaces, dots, dashes or underscores, and start with a letter or number.";
+      if (samba.shares.some((s) => s.name.toLowerCase() === n.toLowerCase())) return `A share called ${n} already exists.`;
+      const ds = available.find((d) => d.name === dsSel.value);
+      const access = Object.fromEntries(sels.map(([u, sel]) => [u, sel.value]));
+      ctx.act(`Sharing ${ds.name}`, () => addShare(samba, model.pve, ds, n, access), SAMBA);
+      return null;
+    },
+  });
+}
+
+function editShareDialog(s, samba, ctx) {
+  if (s.usesGroups) {
+    modal({ title: `Who can open ${s.name}`, intro: "This share uses groups in smb.conf, so who can open it is changed there.", confirmLabel: "OK", body: [] });
+    return;
+  }
+  const sels = samba.users.map((u) => [u.name, accessSelect(`Access for ${u.name}`, accessOf(s, u.name, samba))]);
+  modal({
+    title: `Who can open ${s.name}`,
+    body: [sels.length ? accessRows(sels) : h("div", { class: "field-hint", text: "No one can sign in yet." })],
+    onConfirm: () => {
+      const changes = sels.filter(([u, sel]) => sel.value !== accessOf(s, u, samba)).map(([u, sel]) => ({ share: s.name, user: u, level: sel.value }));
+      if (changes.length) ctx.act(`Updating ${s.name}`, async () => { await setAccessBatch(samba, changes); return "Access updated"; }, ["samba"]);
+      return null;
+    },
+  });
+}
+
+function removeShareDialog(s, samba, ctx) {
+  modal({
+    title: `Remove share ${s.name}?`,
+    intro: "It stops being visible on the network. The dataset and its files are untouched.",
+    confirmLabel: "Remove share",
+    danger: true,
+    onConfirm: () => { ctx.act(`Removing share ${s.name}`, async () => { await removeShare(samba, s.name); return `Share ${s.name} removed`; }, ["samba"]); return null; },
+  });
+}
+
+function restartDialog(samba, ctx) {
+  const ct = samba.container;
+  modal({
+    title: `Restart container ${ct.id}?`,
+    intro: "Needed to finish connecting a new folder. Anyone with a share open is disconnected for a few seconds.",
+    confirmLabel: "Restart",
+    onConfirm: () => { ctx.act(`Restarting container ${ct.id}`, async () => { await restartContainer(samba); return "Container restarted"; }, SAMBA); return null; },
+  });
+}
+
+// ---------- NFS exports ----------
+
+function nfsCard(model, ctx) {
   const nfs = model.nfs;
   const subnet = model.pve && model.pve.subnet;
   const ip = model.pve && model.pve.ip;
-  const ready = nfs && nfs.installed;
-  const list = datasets.filter((d) => typeof d.mountpoint === "string" && d.mountpoint.startsWith("/"));
+  const ready = Boolean(nfs && nfs.installed);
+  const all = model.datasets.filter((d) => d.depth > 0 && typeof d.mountpoint === "string" && d.mountpoint.startsWith("/"));
+  const exported = all.filter((d) => nfsMode(d.sharenfs).mode !== "off");
 
-  return h("section", { class: "card", style: { padding: "6px 4px 12px" } },
+  const rows = exported.map((d) => {
+    const m = nfsMode(d.sharenfs);
+    const line = ip ? `mount -t nfs ${ip}:${d.mountpoint} /mnt/${d.name.split("/").pop()}` : null;
+    return h("tr", { style: { cursor: "default" } },
+      h("th", { scope: "row", text: d.name }),
+      h("td", {}, m.mode === "custom" ? h("span", { class: "mono small", text: m.raw }) : LEVEL_TEXT[m.mode],
+        m.subnet && m.subnet !== subnet ? h("div", { class: "muted small", text: `For ${m.subnet}` }) : null),
+      h("td", {}, line ? h("div", { class: "code" }, h("span", { text: line }), copyButton(line)) : null),
+      h("td", {}, h("div", { class: "actions" },
+        iconButton("pencil", `Edit NFS for ${d.name}`, () => exportDialog(d, all, model, ctx), ""),
+        iconButton("trash", `Stop exporting ${d.name}`, () => stopExportDialog(d, ctx), "danger"))));
+  });
+
+  return h("section", { class: "card", style: { padding: "6px 4px 10px" } },
     h("div", { class: "card-head", style: { padding: "14px 16px 0" } },
-      h("div", {}, h("h2", { text: "NFS" }), h("div", { class: "muted small", style: { marginTop: "4px" }, text: subnet ? `For Linux computers on ${subnet}` : "For Linux computers on your network" })),
-      info("Stored in each dataset's own sharenfs property, so it survives reboots and moves with the pool.", "zfs get sharenfs")),
-    !ready ? h("div", { style: { display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap", padding: "0 16px 12px" } },
-      h("span", { class: "muted", text: "Needs the NFS server on the host. Run this in the Proxmox Shell, then refresh:" }),
+      h("div", {}, h("h2", { text: "NFS exports" }), h("div", { class: "muted small", style: { marginTop: "4px" }, text: subnet ? `For Linux computers on ${subnet}` : "For Linux computers on your network" })),
+      h("div", { style: { display: "flex", gap: "10px", alignItems: "center" } },
+        info("Saved in each dataset's own sharenfs property, so exports survive reboots and move with the pool.", "zfs get sharenfs"),
+        h("button", { class: "btn primary", type: "button", disabled: !ready || !subnet, onclick: () => exportDialog(null, all, model, ctx) }, icon("plus"), "Add export"))),
+    !ready ? h("div", { class: "line", style: { padding: "4px 16px 10px" } },
+      h("span", { class: "muted", text: "Needs the NFS server on the host. Run this in the Proxmox Shell, then refresh." }),
       h("div", { class: "code" }, h("span", { text: "apt install nfs-kernel-server" }), copyButton("apt install nfs-kernel-server"))) : null,
-    list.length ? h("div", { class: "tablewrap" },
+    rows.length ? h("div", { class: "tablewrap" },
       h("table", { class: "t" },
-        h("thead", {}, h("tr", {}, h("th", { scope: "col", style: { width: "28%" }, text: "Dataset" }), h("th", { scope: "col", style: { width: "22%" }, text: "Access" }), h("th", { scope: "col", text: "Connect" }))),
-        h("tbody", {}, list.map((d) => {
-          const m = nfsMode(d.sharenfs);
-          const opts = [["off", "Off"], ["ro", "Read only"], ["rw", "Read & write"]];
-          if (m.mode === "custom") opts.push(["custom", `Custom: ${m.raw}`]);
-          const sel = h("select", { class: "sel", "aria-label": `NFS for ${d.name}`, disabled: !ready || !subnet },
-            opts.map(([v, t]) => h("option", { value: v, text: t, selected: v === m.mode, disabled: v === "custom" })));
-          sel.addEventListener("change", () => ctx.act(`Updating NFS for ${d.name}`, async () => { await setNfs(d.name, sel.value, subnet); return "NFS updated"; }));
-          const line = m.mode !== "off" && ip ? `mount -t nfs ${ip}:${d.mountpoint} /mnt/${d.name.split("/").pop()}` : null;
-          return h("tr", { style: { cursor: "default" } },
-            h("th", { scope: "row", text: d.name }),
-            h("td", {}, sel, m.mode !== "off" && m.subnet && m.subnet !== subnet ? h("div", { class: "muted small", style: { marginTop: "4px" }, text: `For ${m.subnet}` }) : null),
-            h("td", {}, line ? h("div", { class: "code" }, h("span", { text: line }), copyButton(line)) : h("span", { class: "muted", text: "—" })));
-        })))) : h("div", { class: "empty", text: "No datasets yet" }));
+        h("thead", {}, h("tr", {}, h("th", { scope: "col", style: { width: "26%" }, text: "Dataset" }), h("th", { scope: "col", style: { width: "16%" }, text: "Access" }), h("th", { scope: "col", text: "Connect from Linux" }), h("th", { scope: "col", style: { width: "10%" } }))),
+        h("tbody", {}, rows))) : h("div", { class: "empty", text: "No exports" }));
+}
+
+function exportDialog(d, all, model, ctx) {
+  const subnet = model.pve.subnet;
+  const choices = d ? [d] : all.filter((x) => nfsMode(x.sharenfs).mode === "off");
+  if (!choices.length) {
+    modal({ title: "Add export", intro: "Every dataset is already exported.", confirmLabel: "OK", body: [] });
+    return;
+  }
+  const dsSel = h("select", { class: "sel", "aria-label": "Dataset", disabled: Boolean(d) }, choices.map((x) => h("option", { value: x.name, text: x.name })));
+  const current = d ? nfsMode(d.sharenfs).mode : "rw";
+  const access = h("select", { class: "sel", "aria-label": "Access" },
+    [["ro", "Read only"], ["rw", "Read & write"]].map(([v, t]) => h("option", { value: v, text: t, selected: v === current })));
+  modal({
+    title: d ? `NFS for ${d.name}` : "Add export",
+    confirmLabel: d ? "Save" : "Add export",
+    body: [field("Dataset", dsSel), field("Access", access, `Any computer on ${subnet} can connect. Files keep their owner numbers, so Linux users need matching IDs to write.`)],
+    onConfirm: () => { ctx.act(`Updating NFS for ${dsSel.value}`, async () => { await setNfs(dsSel.value, access.value, subnet); return "NFS updated"; }, ["datasets"]); return null; },
+  });
+}
+
+function stopExportDialog(d, ctx) {
+  modal({
+    title: `Stop exporting ${d.name}?`,
+    intro: "Linux computers that have it mounted lose access. The files are untouched.",
+    confirmLabel: "Stop exporting",
+    danger: true,
+    onConfirm: () => { ctx.act(`Stopping NFS for ${d.name}`, async () => { await setNfs(d.name, "off"); return "Export removed"; }, ["datasets"]); return null; },
+  });
 }

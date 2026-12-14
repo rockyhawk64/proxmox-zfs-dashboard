@@ -21,7 +21,7 @@ export async function loadPools() {
 
     const groups = buildGroups(root);
     for (const [key, label] of EXTRA_CLASSES) {
-      if (p[key] && typeof p[key] === "object") groups.push(...buildGroups({ vdevs: p[key] }, label));
+      if (p[key] && typeof p[key] === "object") groups.push(...buildGroups({ vdevs: p[key] }, label).map((g) => ({ ...g, role: label })));
     }
 
     pools.push({
@@ -124,12 +124,12 @@ function parseTime(t) {
 
 // ---------- Datasets ----------
 
-const DATASET_PROPS = ["used", "usedbysnapshots", "available", "referenced", "mountpoint", "compression", "compressratio", "recordsize", "atime", "quota", "sharenfs", "casesensitivity", "acltype"];
+const DATASET_PROPS = ["encryption", "keystatus", "used", "usedbysnapshots", "available", "referenced", "mountpoint", "compression", "compressratio", "recordsize", "atime", "quota", "sharenfs", "casesensitivity", "acltype"];
 
 export async function loadDatasets() {
   const [list, snapText] = await Promise.all([
-    logged("zfs list -j --json-int", runJSON(["zfs", "list", "-j", "--json-int", "-t", "filesystem", "-o", DATASET_PROPS.join(",")])),
-    logged("zfs list -t snapshot", run(["zfs", "list", "-H", "-t", "snapshot", "-o", "name"])).catch(() => ""),
+    logged("zfs list -j --json-int", runJSON(["timeout", "60", "zfs", "list", "-j", "--json-int", "-t", "filesystem", "-o", DATASET_PROPS.join(",")])),
+    logged("zfs list -t snapshot", run(["timeout", "60", "zfs", "list", "-H", "-t", "snapshot", "-o", "name"])).catch(() => ""),
   ]);
 
   const snapCounts = {};
@@ -161,6 +161,8 @@ export async function loadDatasets() {
       sharenfs: p("sharenfs"),
       casesensitivity: p("casesensitivity"),
       acltype: p("acltype"),
+      encryption: p("encryption") || "off",
+      locked: p("keystatus") === "unavailable",
       snapshots: snapCounts[name] || 0,
       // Properties set on this dataset itself (the rest are inherited from its parent or defaults).
       local: new Set(Object.entries(props).filter(([, v]) => v && v.source && String(v.source.type || "").toUpperCase() === "LOCAL").map(([k]) => k)),
@@ -178,7 +180,7 @@ export async function loadBootPool() {
 }
 
 // ---------- Drive changes ----------
-// Adding a drive to a mirror and replacing a drive both start a resilver (shown as "Copying").
+// Adding a drive to a mirror starts a resilver (shown as "Copying").
 // Removing a drive from a mirror is never run from here; the Drives page shows the command.
 
 function vdevRef(leaf) {
@@ -191,10 +193,6 @@ function devPath(disk) {
 
 export function attachDrive(poolName, leaf, disk) {
   return run(["zpool", "attach", poolName, vdevRef(leaf), devPath(disk)]);
-}
-
-export function replaceDrive(poolName, leaf, disk) {
-  return run(["zpool", "replace", poolName, vdevRef(leaf), devPath(disk)]);
 }
 
 // ---------- Dataset changes ----------
@@ -211,4 +209,9 @@ export function setProp(dataset, key, value) {
 
 export function inheritProp(dataset, key) {
   return run(["zfs", "inherit", key, dataset]);
+}
+
+// Reset a drive's error counters once the cause is dealt with (a cable reseated, say).
+export function clearErrors(poolName, leaf) {
+  return run(["zpool", "clear", poolName, vdevRef(leaf)]);
 }

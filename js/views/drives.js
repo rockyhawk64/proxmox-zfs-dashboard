@@ -1,10 +1,10 @@
 // Drives: the selected pool's layout, the boot pool (always), drives not in any pool,
 // drive details, and adding or replacing a drive.
 
-import { h, bytesSI, years, num, titleState, stateClass, bar, shortModel, info } from "../util.js";
+import { h, bytesSI, years, num, titleState, stateClass, bar, shortModel, info, icon, linkButton, modal, field, copyButton } from "../util.js";
 import { poolLayout, driveStatus, capacityLabel } from "./common.js";
 import { poolDrives } from "../data/index.js";
-import { attachDrive, replaceDrive } from "../data/zfs.js";
+import { attachDrive, clearErrors } from "../data/zfs.js";
 
 export function renderDrives(model, ctx) {
   const pools = [ctx.pool, model.bootPool].filter(Boolean);
@@ -21,7 +21,7 @@ export function renderDrives(model, ctx) {
       h("section", { class: "card col-main", style: { gap: "0" } },
         pools.length ? pools.map((p) => poolSection(p, selected, ctx)) : h("div", { class: "empty", text: "No pools found." }),
         freeDrives(model)),
-      selected ? h("div", { class: "col-side" }, detail(selected, selectedPool), changes(selected, selectedPool, model, ctx)) : null),
+      selected ? h("div", { class: "col-side" }, detail(selected, selectedPool, ctx), changes(selected, selectedPool, model, ctx)) : null),
   ];
 }
 
@@ -70,7 +70,7 @@ function freeDrives(model) {
     })));
 }
 
-function detail(d, pool) {
+function detail(d, pool, ctx) {
   const s = d.smart;
   const st = driveStatus(d, pool);
   const facts = [];
@@ -93,6 +93,8 @@ function detail(d, pool) {
     if (Number.isFinite(s.unsafeShutdowns)) add("Unsafe shutdowns", s.unsafeShutdowns.toLocaleString());
     if (Number.isFinite(s.cycles)) add("Power cycles", s.cycles.toLocaleString());
     if (s.lastTest) add("Last SMART test", `${s.lastTest.type || "Test"} ${s.lastTest.passed === false ? "failed" : "passed"}`, s.lastTest.passed === false ? "bad" : "");
+  } else if (s && s.standby) {
+    add("SMART", "Asleep, not woken to check", "muted");
   } else if (!d.name.startsWith("/")) {
     add("SMART", "Not available", "muted");
   }
@@ -105,15 +107,27 @@ function detail(d, pool) {
         d.kernelName ? h("div", { class: "mono muted small", text: `/dev/${d.kernelName}` }) : null),
       h("span", { class: `pill ${st.cls === "idle" ? "neutral" : st.cls}`, text: st.label })),
     h("div", { class: "facts" }, facts),
+    d.read + d.write + d.cksum > 0 && !pool.boot ? h("div", {}, linkButton("Reset error counts", () => clearDialog(d, pool, ctx))) : null,
     h("div", { class: "mono muted small", style: { overflowWrap: "anywhere" }, text: d.name }));
 }
 
-// Add a drive to this drive's mirror, or swap this drive for another one.
+function clearDialog(d, pool, ctx) {
+  modal({
+    title: "Reset error counts?",
+    intro: `Sets ${d.display}'s read, write and checksum errors back to 0. Do this after fixing the cause, such as a loose cable, then run a scrub to check. If errors come back, the drive is likely failing.`,
+    confirmLabel: "Reset",
+    onConfirm: () => { ctx.act(`Resetting errors on ${d.display}`, async () => { await clearErrors(pool.name, d); return "Error counts reset"; }, ["pools"]); return null; },
+  });
+}
+
+// Add a drive to this drive's mirror. Replacing is add-then-remove: the removal is a command to run yourself.
 function changes(d, pool, model, ctx) {
   if (!pool || pool.boot) return null;
   const group = pool.groups.find((g) => g.disks.includes(d));
   if (!group) return null;
   const busy = pool.scan && pool.scan.running && pool.scan.kind === "resilver";
+  const canMirror = (group.kind === "mirror" || group.kind === "single") && (!group.role || ["Log", "Special", "Dedup"].includes(group.role));
+  const healthy = group.disks.filter((x) => String(x.state).toUpperCase() === "ONLINE");
   const caps = group.disks.map((x) => num(x.capacity)).filter(Number.isFinite);
   const need = caps.length ? Math.min(...caps) : 0;
   const options = (model.freeDisks || []).map((disk) => {
@@ -121,48 +135,56 @@ function changes(d, pool, model, ctx) {
     if (disk.use.state === "use") why = "in use";
     else if (disk.use.state === "data") why = "has data";
     else if (need && disk.size < need) why = "too small";
-    const name = disk.file ? disk.name : `${shortModel(disk.smart, disk.model || disk.name)} ${bytesSI(disk.size)} (${disk.name})`;
-    return { disk, why, label: why ? `${name}, ${why}` : name };
+    const name = disk.file ? `${disk.name} ${bytesSI(disk.size)}` : `${shortModel(disk.smart, disk.model || disk.name)} ${bytesSI(disk.size)} (${disk.name})`;
+    return { disk, why, name };
   });
   const usable = options.filter((o) => !o.why);
-
-  const picker = () => h("select", { class: "sel", "aria-label": "Drive to use", disabled: !usable.length || busy },
-    options.length ? options.map((o) => h("option", { value: o.disk.path, text: o.label, disabled: Boolean(o.why) })) : h("option", { text: "No spare drives" }));
-  const pick = (sel) => usable.find((o) => o.disk.path === sel.value);
-
-  const blocks = [];
-  const canGrow = group.kind === "mirror" || group.kind === "single";
-  if (canGrow) {
-    const sel = picker();
-    blocks.push(h("div", { class: "line", style: { flexWrap: "wrap" } },
-      h("div", {}, group.kind === "single" ? "Mirror this drive" : `Add a drive to ${group.label}`,
-        h("div", { class: "sub", text: "Copies everything onto it. The pool stays usable meanwhile." })),
-      h("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, sel,
-        h("button", { class: "btn sm primary", type: "button", text: "Add", disabled: !usable.length || busy,
-          onclick: () => { const o = pick(sel); if (o) ctx.act(`Adding ${o.disk.name} to ${pool.name}`, async () => { await attachDrive(pool.name, d, o.disk); return "Drive added. Copying has started."; }); } }))));
-  }
-  const rsel = picker();
-  blocks.push(h("div", { class: "line", style: { flexWrap: "wrap" } },
-    h("div", {}, "Replace this drive", h("div", { class: "sub", text: "Copies onto the new drive, then takes this one out" })),
-    h("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, rsel,
-      h("button", { class: "btn sm", type: "button", text: "Replace", disabled: !usable.length || busy,
-        onclick: () => { const o = pick(rsel); if (o) ctx.act(`Replacing ${d.display} in ${pool.name}`, async () => { await replaceDrive(pool.name, d, o.disk); return "Replacement started. Copying has begun."; }); } }))));
-
   const hasData = options.filter((o) => o.why === "has data" && !o.disk.file);
+  const ref = (x) => x.guid || x.name;
+  const lines = [];
+
+  if (canMirror) {
+    lines.push(h("div", { class: "line", style: { flexWrap: "wrap" } },
+      h("div", {}, group.kind === "single" ? "Mirror this drive" : `Add a drive to ${group.label}`,
+        h("div", { class: "sub", text: usable.length ? `${usable.length} spare drive${usable.length === 1 ? "" : "s"} can be used` : "No spare drive is big enough and empty" })),
+      h("button", { class: "btn sm primary", type: "button", disabled: !usable.length || busy || !healthy.length, onclick: () => addDialog(group, pool, healthy[0], options, ctx) }, icon("plus"), "Add drive")));
+  }
   if (group.kind === "mirror" && group.disks.length > 1) {
-    blocks.push(h("div", { class: "line" }, h("span", { class: "muted", text: `Take this drive out of ${group.label}` }),
-      info("This isn't done from here. Run it in the Proxmox Shell once the other drives in the mirror show Healthy:", `zpool detach ${pool.name} ${d.guid || d.name}`)));
+    lines.push(h("div", { class: "line" }, h("span", { class: "muted", text: `Take this drive out of ${group.label}` }),
+      info(`Not done from here. Once the other drive${group.disks.length > 2 ? "s" : ""} in the mirror show Healthy, run this in the Proxmox Shell. To replace a drive, add the new one first, wait for copying to finish, then take the old one out.`, `zpool detach ${pool.name} ${ref(d)}`)));
+  }
+  if (/^RAIDZ|dRAID/.test(group.label)) {
+    lines.push(h("div", { class: "line" }, h("span", { class: "muted", text: "Replace this drive" }),
+      info("RAIDZ drives are swapped one for one. Connect the new drive, then run this in the Proxmox Shell with its /dev/disk/by-id name:", `zpool replace ${pool.name} ${ref(d)} /dev/disk/by-id/<new drive>`)));
   }
   if (hasData.length) {
-    blocks.push(h("div", { class: "line" }, h("span", { class: "muted", text: "Wipe a drive that has data" }),
-      info("Drives with data on them can't be picked. Wiping erases the drive, so check it's the right one before running its line:",
-        hasData.map((o) => `wipefs -a ${o.disk.path}   # ${shortModel(o.disk.smart, o.disk.model || o.disk.name)} ${bytesSI(o.disk.size)}, ${o.disk.use.by}`).join("\n"))));
+    lines.push(h("div", { class: "line" }, h("span", { class: "muted", text: "Wipe a drive so it can be used" }),
+      info("Drives with data on them can't be added. Wiping erases the drive, so check it's the right one before running its line:",
+        hasData.map((o) => `wipefs -a ${o.disk.path}   # ${o.name}, ${o.disk.use.by}`).join("\n"))));
   }
-
+  if (!lines.length) return null;
   return h("section", { class: "card", style: { padding: "22px" } },
     h("div", { class: "card-head" }, h("h2", { text: "Change drives" })),
     busy ? h("div", { class: "muted small", style: { marginBottom: "6px" }, text: "Wait for copying to finish before changing drives again." }) : null,
-    blocks);
+    lines);
+}
+
+function addDialog(group, pool, target, options, ctx) {
+  const usable = options.filter((o) => !o.why);
+  const sel = h("select", { class: "sel", "aria-label": "Drive to add" },
+    options.map((o) => h("option", { value: o.disk.path, text: o.why ? `${o.name}, ${o.why}` : o.name, disabled: Boolean(o.why), selected: o === usable[0] })));
+  modal({
+    title: group.kind === "single" ? "Mirror this drive" : `Add a drive to ${group.label}`,
+    intro: `ZFS copies everything from ${target.display} onto the new drive. The pool stays usable while it copies, and the Drives page shows progress. Anything already on the new drive is overwritten.`,
+    confirmLabel: "Add drive",
+    body: [field("Drive", sel)],
+    onConfirm: () => {
+      const o = usable.find((x) => x.disk.path === sel.value);
+      if (!o) return "Pick a drive that's empty and big enough";
+      ctx.act(`Adding ${o.name} to ${pool.name}`, async () => { await attachDrive(pool.name, target, o.disk); return "Drive added. Copying has started."; }, ["pools", "disks"]);
+      return null;
+    },
+  });
 }
 
 function fmt(n) {

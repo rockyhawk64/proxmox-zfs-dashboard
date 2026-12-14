@@ -81,7 +81,7 @@ Only when you press a button or change a setting:
 
 | Action | What runs |
 | --- | --- |
-| Take snapshot now | `zfs snapshot <dataset>@manual-<date>` |
+| Take snapshot | `zfs snapshot <dataset>@<name>` (default `manual-<date>`) |
 | Save a snapshot schedule | Edits that dataset's section in `/etc/sanoid/sanoid.conf` |
 | Turn on sanoid | `systemctl enable --now sanoid.timer` |
 | New dataset, change a setting | `zfs create`, `zfs set`, `zfs inherit` |
@@ -89,22 +89,30 @@ Only when you press a button or change a setting:
 | Remove person | `smbpasswd -x`, `userdel` inside the container, and removes them from shares. Files stay. |
 | Change access, share or unshare | Edits share sections of the container's `smb.conf` (checked with `testparm`, old copy kept as `smb.conf.bak`) |
 | Share a dataset not yet in the container | `pct set <id> -mpN <dataset>,mp=/mnt/<name>` |
-| Restart container | `pct reboot <id>` |
+| Restart or start the Samba container | `pct reboot <id>`, `pct start <id>` |
 | NFS access | `zfs set sharenfs=rw=@<subnet>` (or `ro=`, or `off`) |
 | Add a drive to a mirror | `zpool attach <pool> <drive> <new drive>` |
-| Replace a drive | `zpool replace <pool> <drive> <new drive>` |
+| Reset a drive's error counts | `zpool clear <pool> <drive>` |
 | USB: Open, Use for backups, Eject | `mount`, writes `.zfs-dashboard-backup.json` and a `backups` folder, `umount` |
 | USB: Back up now, Check | Runs `/usr/local/lib/zfs-dashboard/usb-backup.sh` or `usb-verify.sh` with `systemd-run` |
-| Set up container backups | `zfs create`, `pvesm add dir`, `pvesh create /cluster/backup` |
-| Backup job schedule, keep, Run now | `pvesh set /cluster/backup/<id>`, `vzdump` with `systemd-run` |
+| Add a backup job | `pvesh create /cluster/backup`, plus `zfs create` and `pvesm add dir` when saving to a new dataset |
+| Edit, run or delete a backup job | `pvesh set` or `pvesh delete /cluster/backup/<id>`, `vzdump` with `systemd-run`. Deleting a job keeps its backups. |
 | Cache limit, Apply | Writes `zfs_arc_max`, `/etc/modprobe.d/zfs.conf`, runs `update-initramfs -u -k all` |
 | Health check schedules | `zfs-dashboard-*` systemd timers and `/usr/local/lib/zfs-dashboard/task.sh` |
 | Scrub now, Quick test now | `zpool scrub`, `smartctl -t short` |
 | Pool options | `zpool set autoexpand`, `zfs set compression` on the pool |
 | Change Samba container | `/etc/zfs-dashboard/settings.json` |
 
+Every change asks for confirmation in a dialog first.
+
 Never run by the dashboard, only shown as commands: deleting datasets, snapshots or backups, rolling
-back, taking a drive out of a mirror, wiping or formatting drives, `chown -R`, and installing packages.
+back, taking a drive out of a mirror, replacing a RAIDZ drive, wiping or formatting drives, `chown -R`,
+and installing packages.
+
+To replace a mirror drive, add the new drive, wait for copying to finish, then take the old one out
+with the command the Drives page shows.
+
+SMART checks use `smartctl -n standby`, so drives that have spun down aren't woken by the dashboard.
 
 ## USB backups
 

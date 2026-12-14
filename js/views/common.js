@@ -10,6 +10,8 @@ export function driveStatus(d, pool) {
     return { cls: "info", label: p === null ? "Copying" : `Copying ${Math.floor(p)}%` };
   }
   const state = String(d.state || "").toUpperCase();
+  if (state === "AVAIL") return { cls: "ok", label: "Spare, ready" };
+  if (state === "INUSE") return { cls: "info", label: "Spare, in use" };
   if (state === "ONLINE") {
     if (d.smart && d.smart.passed === false) return { cls: "bad", label: "SMART failed" };
     if (d.read + d.write + d.cksum > 0) return { cls: "warn", label: "Errors" };

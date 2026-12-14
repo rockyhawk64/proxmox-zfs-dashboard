@@ -1,7 +1,7 @@
 // Settings: what the dashboard is connected to, ZFS cache memory, health-check schedules,
 // pool options, and raw diagnostics.
 
-import { h, bytesIEC, pct, bar, rawLog, copyButton, info } from "../util.js";
+import { h, bytesIEC, pct, bar, rawLog, info, modal, icon } from "../util.js";
 import { SCHEDULES, setSchedule, runNow, setArcMax, setAutoexpand, setDefaultCompression } from "../data/settings.js";
 
 const GiB = 2 ** 30;
@@ -58,9 +58,17 @@ function cache(model, ctx) {
     valueText.textContent = `${slider.value} GiB`;
     apply.disabled = Number(slider.value) === currentGiB && persisted !== null;
   });
-  apply.addEventListener("click", () => ctx.act(`Setting cache limit to ${slider.value} GiB`, async () => {
-    await setArcMax(Number(slider.value) * GiB);
-    return `Cache limit set to ${slider.value} GiB, now and after reboots`;
+  apply.addEventListener("click", () => modal({
+    title: `Set the cache limit to ${slider.value} GiB?`,
+    intro: `Applies now and is saved for reboots. The boot image is rebuilt on every boot drive, which takes about a minute.${model.bootPool && String(model.bootPool.state).toUpperCase() !== "ONLINE" ? " The boot pool is missing a drive right now, so that drive's copy won't be updated. Fixing the boot pool first is safer." : ""}`,
+    confirmLabel: "Apply",
+    onConfirm: () => {
+      ctx.act(`Setting cache limit to ${slider.value} GiB`, async () => {
+        await setArcMax(Number(slider.value) * GiB);
+        return `Cache limit set to ${slider.value} GiB, now and after reboots`;
+      }, ["memory", "host"]);
+      return null;
+    },
   }));
 
   return h("section", { class: "card" },
@@ -82,29 +90,52 @@ function cache(model, ctx) {
     h("div", { style: { marginTop: "12px" } }, apply));
 }
 
+const drafts = {};
+
 function health(model, ctx) {
   const host = model.host;
+  const rows = Object.entries(SCHEDULES).map(([kind, def]) => {
+    const options = def.options.map((o) => (kind === "scrub" && o.id === "builtin" && host && !host.builtinScrub ? { ...o, label: "Off" } : o));
+    const current = host ? host.schedules[kind] : options[0].id;
+    const value = drafts[kind] || current;
+    const select = h("select", { class: "sel", "aria-label": def.label, disabled: !host },
+      options.map((o) => h("option", { value: o.id, text: o.label, selected: o.id === value })));
+    select.addEventListener("change", () => { if (select.value === current) delete drafts[kind]; else drafts[kind] = select.value; ctx.render(); });
+    return h("div", { class: "line" }, h("div", {}, def.label, h("div", { class: "sub", text: def.sub })), select);
+  });
+  const changed = Object.keys(drafts).length > 0;
+  const save = () => ctx.act("Saving health check schedules", async () => {
+    for (const [kind, id] of Object.entries(drafts)) await setSchedule(kind, id);
+    for (const k of Object.keys(drafts)) delete drafts[k];
+    return "Schedules saved";
+  }, ["host"]);
+
   return h("section", { class: "card" },
     h("div", { class: "card-head" }, h("h2", { text: "Health checks" }),
       h("div", { style: { display: "flex", gap: "8px" } },
-        h("button", { class: "btn sm", type: "button", text: "Scrub now", onclick: () => ctx.act("Starting scrub", () => runNow("scrub")) }),
-        h("button", { class: "btn sm", type: "button", text: "Quick test now", onclick: () => ctx.act("Starting quick SMART tests", () => runNow("smart-short")) }))),
-    Object.entries(SCHEDULES).map(([kind, def]) => {
-      const options = def.options.map((o) => (kind === "scrub" && o.id === "builtin" && host && !host.builtinScrub ? { ...o, label: "Off" } : o));
-      const current = host ? host.schedules[kind] : options[0].id;
-      const select = h("select", { class: "sel", "aria-label": def.label, disabled: !host },
-        options.map((o) => h("option", { value: o.id, text: o.label, selected: o.id === current })));
-      select.addEventListener("change", () => ctx.act(`Updating ${def.label.toLowerCase()} schedule`, async () => {
-        await setSchedule(kind, select.value);
-        return "Schedule saved";
-      }));
-      return h("div", { class: "line" }, h("div", {}, def.label, h("div", { class: "sub", text: def.sub })), select);
-    }),
-    h("div", { style: { marginTop: "8px", textAlign: "right" } },
-      info("Each schedule is a systemd timer (zfs-dashboard-scrub, -smart-short, -smart-long). Results appear on the Drives page.", "systemctl list-timers 'zfs-dashboard-*'")));
+        h("button", { class: "btn sm", type: "button", onclick: () => runDialog("scrub", ctx) }, icon("play"), "Scrub now"),
+        h("button", { class: "btn sm", type: "button", onclick: () => runDialog("smart-short", ctx) }, icon("play"), "Quick test now"))),
+    rows,
+    h("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginTop: "12px" } },
+      h("button", { class: "btn primary", type: "button", text: "Save", disabled: !changed, onclick: save }),
+      changed ? h("button", { class: "btn", type: "button", text: "Undo", onclick: () => { for (const k of Object.keys(drafts)) delete drafts[k]; ctx.render(); } }) : null,
+      h("span", { style: { marginLeft: "auto" } }, info("Each schedule is a systemd timer named zfs-dashboard-scrub, -smart-short or -smart-long. Results appear on the Drives page.", "systemctl list-timers 'zfs-dashboard-*'"))));
+}
+
+function runDialog(kind, ctx) {
+  const scrub = kind === "scrub";
+  modal({
+    title: scrub ? "Scrub all pools now?" : "Run a quick SMART test now?",
+    intro: scrub
+      ? "Reads every block in every pool and repairs anything damaged from the mirror copy. It runs in the background and can take hours on big pools. The pools stay usable, a little slower."
+      : "Each drive checks itself for about 2 minutes in the background. Results show on the Drives page.",
+    confirmLabel: scrub ? "Start scrub" : "Start test",
+    onConfirm: () => { ctx.act(scrub ? "Starting scrub" : "Starting quick SMART tests", () => runNow(kind), scrub ? ["pools"] : []); return null; },
+  });
 }
 
 const COMPRESSION = ["lz4", "zstd", "off"];
+const poolDrafts = {};
 
 function poolOptions(model, ctx) {
   const pools = model.dataPools;
@@ -114,18 +145,29 @@ function poolOptions(model, ctx) {
     pools.map((p) => {
       const rootDs = model.datasets.find((d) => d.name === p.name);
       const comp = rootDs ? String(rootDs.compression || "") : "";
+      const draft = poolDrafts[p.name] || {};
+      const compValue = draft.compression || comp;
+      const growValue = draft.autoexpand !== undefined ? draft.autoexpand : p.autoexpand;
+      const set = (k, v, orig) => { const d = { ...(poolDrafts[p.name] || {}) }; if (v === orig) delete d[k]; else d[k] = v; if (Object.keys(d).length) poolDrafts[p.name] = d; else delete poolDrafts[p.name]; ctx.render(); };
       const compSelect = h("select", { class: "sel", "aria-label": `Compression for new datasets in ${p.name}` },
-        [...new Set([comp, ...COMPRESSION].filter(Boolean))].map((c) => h("option", { value: c, text: c === "lz4" ? "LZ4 (fast)" : c === "zstd" ? "ZSTD (smaller)" : c === "off" ? "Off" : c, selected: c === comp })));
-      compSelect.addEventListener("change", () => ctx.act(`Setting ${p.name} compression`, () => setDefaultCompression(p.name, compSelect.value)));
-      const sw = h("button", {
-        class: "btn sm", type: "button", role: "switch", "aria-checked": p.autoexpand ? "true" : "false",
-        text: p.autoexpand ? "On" : "Off",
-        onclick: () => ctx.act(`Turning ${p.autoexpand ? "off" : "on"} auto-grow for ${p.name}`, () => setAutoexpand(p.name, !p.autoexpand)),
-      });
+        [...new Set([comp, ...COMPRESSION].filter(Boolean))].map((c) => h("option", { value: c, text: c === "lz4" ? "LZ4 (fast)" : c === "zstd" ? "ZSTD (smaller)" : c === "off" ? "Off" : c, selected: c === compValue })));
+      compSelect.addEventListener("change", () => set("compression", compSelect.value, comp));
+      const grow = h("select", { class: "sel", "aria-label": `Grow ${p.name} when bigger drives are added` },
+        [["on", "On"], ["off", "Off"]].map(([v, t]) => h("option", { value: v, text: t, selected: (v === "on") === growValue })));
+      grow.addEventListener("change", () => set("autoexpand", grow.value === "on", p.autoexpand));
+      const changed = Object.keys(draft).length > 0;
       return h("div", {},
         pools.length > 1 ? h("h3", { class: "section-label mono", style: { marginTop: "6px" }, text: p.name }) : null,
-        h("div", { class: "line" }, h("div", {}, "Grow when bigger drives are added", h("div", { class: "sub", text: "Uses the extra space once every drive in a mirror is larger" })), sw),
-        h("div", { class: "line" }, h("div", {}, "Compression for new datasets", h("div", { class: "sub", text: "Datasets that set their own keep it" })), compSelect));
+        h("div", { class: "line" }, h("div", {}, "Grow when bigger drives are added", h("div", { class: "sub", text: "Uses the extra space once every drive in a mirror is larger" })), grow),
+        h("div", { class: "line" }, h("div", {}, "Compression for new datasets", h("div", { class: "sub", text: "Datasets that set their own keep it" })), compSelect),
+        h("div", { style: { display: "flex", gap: "8px", marginTop: "12px" } },
+          h("button", { class: "btn primary", type: "button", text: "Save", disabled: !changed, onclick: () => ctx.act(`Saving ${p.name} options`, async () => {
+            if (draft.autoexpand !== undefined) await setAutoexpand(p.name, draft.autoexpand);
+            if (draft.compression) await setDefaultCompression(p.name, draft.compression);
+            delete poolDrafts[p.name];
+            return "Pool options saved";
+          }, ["pools", "datasets"]) }),
+          changed ? h("button", { class: "btn", type: "button", text: "Undo", onclick: () => { delete poolDrafts[p.name]; ctx.render(); } }) : null));
     }));
 }
 
@@ -148,7 +190,8 @@ function diagnostics(model) {
   return h("section", { class: "card wide" },
     h("div", { class: "card-head" },
       h("h2", { text: "Diagnostics" }),
-      h("div", { style: { display: "flex", gap: "8px" } }, toggle, copyButton(all(), "Copy all"))),
+      h("div", { style: { display: "flex", gap: "8px" } }, toggle,
+        h("button", { class: "btn sm", type: "button", onclick: async (e) => { const b = e.currentTarget; try { await navigator.clipboard.writeText(all()); b.lastChild.textContent = "Copied"; } catch { b.lastChild.textContent = "Couldn't copy"; } setTimeout(() => { b.lastChild.textContent = "Copy all"; }, 1500); } }, icon("copy"), h("span", { text: "Copy all" })))),
     h("div", { class: "muted small", style: { marginBottom: "8px" }, text: `${entries.length} commands, ${failed ? `${failed} failed` : "all OK"}` }),
     errors.length ? h("div", { class: "error", style: { marginBottom: "10px" }, text: errors.map(([k, v]) => `${k}: ${v}`).join("\n") }) : null,
     listEl);

@@ -6,7 +6,7 @@ const SKIP = /^(loop|ram|zram|zd|sr|fd|md|dm-|nbd)/;
 
 const COLUMNS = "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,ROTA,MOUNTPOINTS,FSTYPE,UUID,LABEL";
 
-export async function loadDisks() {
+export async function loadDisks(prev = null) {
   // ID-LINK (the /dev/disk/by-id name) needs util-linux 2.39+; fall back without it.
   const tree = await logged("lsblk -J", runJSON(["lsblk", "-J", "-b", "-o", `${COLUMNS},ID-LINK`]))
     .catch(() => logged("lsblk -J", runJSON(["lsblk", "-J", "-b", "-o", COLUMNS])));
@@ -51,12 +51,21 @@ export async function loadDisks() {
     disks.push(disk);
   }
 
+  // "-n standby" leaves sleeping drives asleep; their last known details are kept.
+  // "timeout" stops a stuck USB bridge from holding up the whole page.
+  const before = new Map(((prev && prev.disks) || []).map((d) => [d.path, d.smart]));
   await Promise.all(disks.map(async (disk) => {
     try {
-      const out = await logged(`smartctl ${disk.path}`, runLoose(["smartctl", "-j", "-a", disk.path]));
-      disk.smart = smartFacts(JSON.parse(out));
+      const out = await logged(`smartctl ${disk.path}`, runLoose(["timeout", "20", "smartctl", "-n", "standby", "-j", "-a", disk.path]));
+      const parsed = JSON.parse(out);
+      const messages = ((parsed.smartctl && parsed.smartctl.messages) || []).map((m) => String(m.string || "")).join(" ");
+      if (/STANDBY|SLEEP/i.test(messages)) {
+        disk.smart = { ...(before.get(disk.path) || { available: false }), standby: true };
+      } else {
+        disk.smart = smartFacts(parsed);
+      }
     } catch {
-      disk.smart = null;
+      disk.smart = before.get(disk.path) || null;
     }
   }));
 

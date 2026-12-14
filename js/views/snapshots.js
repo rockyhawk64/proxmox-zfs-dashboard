@@ -1,7 +1,7 @@
 // Snapshots: automatic schedules per dataset (sanoid), the snapshot list, and taking one now.
 
-import { h, bytesIEC, info, copyButton } from "../util.js";
-import { scheduleFor, describe, coverage, PERIODS, listSnapshots, takeSnapshot, saveSchedule, enableSanoidTimer } from "../data/snapshots.js";
+import { h, bytesIEC, info, copyButton, icon, modal, field } from "../util.js";
+import { scheduleFor, describe, coverage, PERIODS, listSnapshots, takeSnapshot, saveSchedule, enableSanoidTimer, defaultSnapshotName, SNAPSHOT_NAME_RE } from "../data/snapshots.js";
 
 const cache = new Map(); // dataset → { list, error, loading }
 const drafts = new Map(); // dataset → unsaved schedule values
@@ -40,7 +40,7 @@ function sanoidNotice(sanoid, ctx) {
     return h("section", { class: "card hint warn", style: { marginTop: "0" } },
       h("span", { class: "status-dot warn" }),
       h("div", { style: { flex: "1" } }, h("b", { text: "Sanoid is installed but its timer isn't running," }), " so schedules won't take snapshots."),
-      h("button", { class: "btn sm", type: "button", text: "Turn on", onclick: () => ctx.act("Turning on sanoid", () => enableSanoidTimer()) }));
+      h("button", { class: "btn sm", type: "button", text: "Turn on", onclick: () => ctx.act("Turning on sanoid", () => enableSanoidTimer(), ["sanoid"]) }));
   }
   return null;
 }
@@ -88,8 +88,7 @@ function snapshotList(d, ctx) {
   const count = entry && entry.list ? entry.list.length : d.snapshots;
   const head = h("div", { class: "card-head" },
     h("h2", {}, shortName, h("span", { class: "muted", style: { fontWeight: "400" }, text: `  ${count} snapshot${count === 1 ? "" : "s"}` })),
-    h("button", { class: "btn primary", type: "button", text: "Take snapshot now",
-      onclick: () => ctx.act(`Snapshot of ${shortName}`, async () => { const n = await takeSnapshot(d.name); cache.delete(d.name); return `Created ${n}`; }) }));
+    h("button", { class: "btn primary", type: "button", onclick: () => snapshotDialog(d, shortName, entry, ctx) }, icon("camera"), "Take snapshot"));
 
   if (!entry || entry.loading) return h("section", { class: "card" }, head, h("div", { class: "empty", text: "Loading snapshots…" }));
   if (entry.error) return h("section", { class: "card" }, head, h("div", { class: "error", text: entry.error }));
@@ -115,6 +114,23 @@ function snapshotList(d, ctx) {
               `zfs rollback -r ${s.full}\nzfs destroy ${s.full}`)))))))),
     entry.list.length > 15 ? h("div", { style: { marginTop: "12px" } },
       h("button", { class: "btn", type: "button", text: showAll ? "Show fewer" : `Show all ${entry.list.length}`, onclick: () => { showAll = !showAll; ctx.render(); } })) : null);
+}
+
+function snapshotDialog(d, shortName, entry, ctx) {
+  const name = h("input", { class: "input", type: "text", value: defaultSnapshotName(), "aria-label": "Snapshot name", autocomplete: "off" });
+  modal({
+    title: `Snapshot of ${shortName}`,
+    intro: "A read-only copy of the dataset as it is right now. It takes no space until files change.",
+    confirmLabel: "Take snapshot",
+    body: [field("Name", name, "Something like before-cleanup makes it easy to find later.")],
+    onConfirm: () => {
+      const n = name.value.trim();
+      if (!SNAPSHOT_NAME_RE.test(n)) return "Use letters, numbers, dots, dashes, underscores or colons, with no spaces";
+      if (entry && entry.list && entry.list.some((s) => s.name === n)) return `${n} already exists`;
+      ctx.act(`Snapshot of ${shortName}`, async () => { await takeSnapshot(d.name, n); return `Created ${n}`; }, ["datasets"]);
+      return null;
+    },
+  });
 }
 
 function when(date) {
@@ -157,7 +173,7 @@ function scheduleEditor(d, sanoid, ctx) {
           await saveSchedule(sanoid, d.name, draft);
           drafts.delete(d.name);
           return PERIODS.every((p) => !draft[p]) ? "Automatic snapshots turned off" : "Schedule saved";
-        }),
+        }, ["sanoid"]),
       }),
       changed ? h("button", { class: "btn", type: "button", text: "Undo", onclick: () => { drafts.delete(d.name); ctx.render(); } }) : null,
       h("span", { style: { marginLeft: "auto" } }, info("Saved to sanoid's own config file. Sanoid checks every 15 minutes, takes snapshots that are due and removes ones past the keep count.", `/etc/sanoid/sanoid.conf  [${d.name}]`))));

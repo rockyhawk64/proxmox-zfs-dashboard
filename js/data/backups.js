@@ -226,17 +226,27 @@ export function scheduleLabel(schedule) {
   return known ? known.label : schedule || "No schedule";
 }
 
-// New dataset (if needed) → Proxmox storage pointing at it → a backup job for every container and VM.
-export async function setUpPveBackups(pve, { dataset, create, schedule, keep }) {
-  if (create) await run(["zfs", "create", dataset]);
-  const mp = (await run(["zfs", "get", "-H", "-o", "value", "mountpoint", dataset])).trim();
-  let id = "zfs-backups";
-  let n = 2;
-  while (pve.storage.some((s) => s.id === id)) id = `zfs-backups-${n++}`;
-  await run(["pvesm", "add", "dir", id, "--path", mp, "--content", "backup", "--is_mountpoint", "yes"]);
-  await run(["pvesh", "create", "/cluster/backup", "--schedule", schedule, "--storage", id, "--all", "1",
+// Where: an existing backup storage, or a dataset (made if needed) that gets added as Proxmox storage.
+// Who: every guest, or a list of IDs.
+export async function addJob(pve, { storage, dataset, create, all, vmids, schedule, keep }) {
+  let id = storage;
+  if (!id) {
+    if (create) await run(["zfs", "create", dataset]);
+    const mp = (await run(["zfs", "get", "-H", "-o", "value", "mountpoint", dataset])).trim();
+    id = "zfs-backups";
+    let n = 2;
+    while (pve.storage.some((s) => s.id === id)) id = `zfs-backups-${n++}`;
+    await run(["pvesm", "add", "dir", id, "--path", mp, "--content", "backup", "--is_mountpoint", "yes"]);
+  }
+  const who = all ? ["--all", "1"] : ["--vmid", vmids.join(",")];
+  await run(["pvesh", "create", "/cluster/backup", "--schedule", schedule, "--storage", id, ...who,
     "--mode", "snapshot", "--compress", "zstd", "--prune-backups", `keep-last=${keep}`, "--enabled", "1", "--comment", "ZFS Dashboard"]);
   return id;
+}
+
+// Removes the job only. Backup files already made stay on the storage.
+export function deleteJob(job) {
+  return run(["pvesh", "delete", `/cluster/backup/${job.id}`]);
 }
 
 export async function updateJob(job, { schedule, keep }) {

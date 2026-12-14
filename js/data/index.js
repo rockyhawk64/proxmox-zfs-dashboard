@@ -17,27 +17,41 @@ function message(err) {
   return String((err && (err.message || err.problem)) || err || "unknown error");
 }
 
-export async function loadAll() {
-  const errors = {};
+// Sources that can be reloaded on their own after a change, so the page updates quickly.
+// The rest are kept from the previous load; a full refresh reloads everything.
+const LABELS = {
+  pools: "ZFS pools", datasets: "ZFS datasets", disks: "Drives", bootPool: "Boot pool", pve: "Proxmox", nfs: "NFS",
+  memory: "Memory", sanoid: "Sanoid", host: "Host settings", config: "Dashboard settings", samba: "Samba",
+  pveBackups: "Proxmox backups", usb: "USB drives",
+};
+
+export async function loadAll(prev = null, only = null) {
+  const keep = prev && only ? prev.raw : null;
+  const want = (k) => !keep || only.includes(k);
+  const errors = keep ? Object.fromEntries(Object.entries(prev.errors).filter(([k]) => !Object.keys(LABELS).some((s) => want(s) && LABELS[s] === k))) : {};
+  const load = (key, fn) => (want(key)
+    ? fn().catch((err) => { errors[LABELS[key]] = message(err); return null; })
+    : Promise.resolve(keep[key]));
   const safe = (key, promise) => promise.catch((err) => { errors[key] = message(err); return null; });
 
   const [pools, datasets, diskInfo, bootPool, pve, nfs, memory, sanoid, host, config] = await Promise.all([
-    safe("ZFS pools", loadPools()),
-    safe("ZFS datasets", loadDatasets()),
-    safe("Drives", loadDisks()),
-    safe("Boot pool", loadBootPool()),
-    safe("Proxmox", loadProxmox()),
-    safe("NFS", loadNfs()),
-    safe("Memory", loadMemory()),
-    safe("Sanoid", loadSanoid()),
-    safe("Host settings", loadHostSettings()),
-    loadConfig(),
+    load("pools", loadPools),
+    load("datasets", loadDatasets),
+    load("disks", () => loadDisks(keep && keep.disks)),
+    load("bootPool", loadBootPool),
+    load("pve", loadProxmox),
+    load("nfs", loadNfs),
+    load("memory", loadMemory),
+    load("sanoid", loadSanoid),
+    load("host", loadHostSettings),
+    load("config", loadConfig).then((c) => c || {}),
   ]);
   const [samba, pveBackups, usb] = await Promise.all([
-    pve ? safe("Samba", loadSamba(pve, config)) : null,
-    pve ? safe("Proxmox backups", loadPveBackups(pve)) : null,
-    diskInfo ? safe("USB drives", loadUsb(diskInfo.disks)) : null,
+    pve ? load("samba", () => loadSamba(pve, config)) : null,
+    pve ? load("pveBackups", () => loadPveBackups(pve)) : null,
+    diskInfo ? load("usb", () => loadUsb(diskInfo.disks)) : null,
   ]);
+  const raw = { pools, datasets, disks: diskInfo, bootPool, pve, nfs, memory, sanoid, host, config, samba, pveBackups, usb };
 
   // ---- Link ZFS drives to physical disks ----
   const poolList = pools || [];
@@ -46,6 +60,7 @@ export async function loadAll() {
   const passPaths = vms.flatMap((vm) => vm.passthrough.map((p) => p.path));
   const real = (await safe("Drive paths", resolveVdevPaths([...allLeaves.map((l) => l.path), ...passPaths]))) || new Map();
   if (diskInfo) {
+    for (const disk of diskInfo.disks) disk.passedTo = null;
     for (const vm of vms) {
       for (const p of vm.passthrough) {
         const disk = diskInfo.partToDisk.get(real.get(p.path) || p.path);
@@ -111,6 +126,7 @@ export async function loadAll() {
     sanoid,
     host,
     errors,
+    raw,
     loadedAt: new Date(),
   };
 }

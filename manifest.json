@@ -1,0 +1,9 @@
+{
+  "version": 0,
+  "menu": {
+    "index": {
+      "label": "ZFS Dashboard",
+      "order": 1
+    }
+  }
+}

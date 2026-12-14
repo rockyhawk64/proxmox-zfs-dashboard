@@ -52,7 +52,10 @@ function cache(model, ctx) {
   const currentGiB = Math.max(1, Math.round(mem.arcMax / GiB));
   const persisted = model.host && model.host.arcPersisted;
   const valueText = h("span", { style: { fontWeight: "600" }, text: `${currentGiB} GiB` });
-  const slider = h("input", { type: "range", min: "1", max: String(maxGiB), step: "1", value: String(Math.min(currentGiB, maxGiB)), "aria-label": "Cache limit in GiB", style: { width: "100%", accentColor: "#3B7BFF" } });
+  const slider = h("input", { type: "range", min: "1", max: String(maxGiB), step: "1", value: String(Math.min(currentGiB, maxGiB)), "aria-label": "Cache limit in GiB", style: { width: "100%" } });
+  const paint = () => { const p = ((Number(slider.value) - 1) / Math.max(1, maxGiB - 1)) * 100; slider.style.background = `linear-gradient(to right, var(--accent) ${p}%, var(--border) ${p}%)`; };
+  paint();
+  slider.addEventListener("input", paint);
   const apply = h("button", { class: "btn primary", type: "button", text: "Apply", disabled: persisted !== null });
   slider.addEventListener("input", () => {
     valueText.textContent = `${slider.value} GiB`;
@@ -72,7 +75,7 @@ function cache(model, ctx) {
   }));
 
   return h("section", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: "Memory for ZFS cache" }),
+    h("div", { class: "card-head" }, h("div", {}, h("h2", { text: "Memory for ZFS cache" }), h("div", { class: "muted small", style: { marginTop: "4px" }, text: "One cache on the host, shared by every pool" })),
       info("Applies immediately and is saved to /etc/modprobe.d/zfs.conf. Because Proxmox boots from ZFS, the boot image is rebuilt too, which takes a minute.", "echo <bytes> > /sys/module/zfs/parameters/zfs_arc_max\nupdate-initramfs -u -k all")),
     h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "12px", flexWrap: "wrap" } },
       h("span", { style: { fontSize: "24px", fontWeight: "700" } }, bytesIEC(mem.arcSize), " ", h("span", { class: "muted", style: { fontSize: "14px", fontWeight: "500" }, text: `of ${bytesIEC(mem.arcMax)} limit` })),
@@ -111,7 +114,7 @@ function health(model, ctx) {
   }, ["host"]);
 
   return h("section", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: "Health checks" }),
+    h("div", { class: "card-head" }, h("div", {}, h("h2", { text: "Health checks" }), h("div", { class: "muted small", style: { marginTop: "4px" }, text: "Every pool and every drive, including the boot pool" })),
       h("div", { style: { display: "flex", gap: "8px" } },
         h("button", { class: "btn sm", type: "button", onclick: () => runDialog("scrub", ctx) }, icon("play"), "Scrub now"),
         h("button", { class: "btn sm", type: "button", onclick: () => runDialog("smart-short", ctx) }, icon("play"), "Quick test now"))),
@@ -141,7 +144,7 @@ function poolOptions(model, ctx) {
   const pools = model.dataPools;
   if (!pools.length) return null;
   return h("section", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: "Pools" })),
+    h("div", { class: "card-head" }, h("div", {}, h("h2", { text: "Pool options" }), h("div", { class: "muted small", style: { marginTop: "4px" }, text: "Data pools only. The boot pool is left as Proxmox set it up." }))),
     pools.map((p) => {
       const rootDs = model.datasets.find((d) => d.name === p.name);
       const comp = rootDs ? String(rootDs.compression || "") : "";
@@ -157,7 +160,7 @@ function poolOptions(model, ctx) {
       grow.addEventListener("change", () => set("autoexpand", grow.value === "on", p.autoexpand));
       const changed = Object.keys(draft).length > 0;
       return h("div", {},
-        pools.length > 1 ? h("h3", { class: "section-label mono", style: { marginTop: "6px" }, text: p.name }) : null,
+        h("h3", { class: "section-label mono", style: { marginTop: "10px" }, text: p.name }),
         h("div", { class: "line" }, h("div", {}, "Grow when bigger drives are added", h("div", { class: "sub", text: "Uses the extra space once every drive in a mirror is larger" })), grow),
         h("div", { class: "line" }, h("div", {}, "Compression for new datasets", h("div", { class: "sub", text: "Datasets that set their own keep it" })), compSelect),
         h("div", { style: { display: "flex", gap: "8px", marginTop: "12px" } },

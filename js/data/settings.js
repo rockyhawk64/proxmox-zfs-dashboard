@@ -11,7 +11,7 @@ const UNIT_DIR = "/etc/systemd/system";
 export const SCHEDULES = {
   scrub: {
     label: "Scrub",
-    sub: "Reads every block to find and repair damage",
+    sub: "Reads every block in every pool to find and repair damage",
     options: [
       { id: "builtin", label: "Monthly, 2nd Sunday (built in)", calendar: null },
       { id: "weekly", label: "Weekly, Sunday 3:00 am", calendar: "Sun *-*-* 03:00" },
@@ -19,7 +19,7 @@ export const SCHEDULES = {
   },
   "smart-short": {
     label: "Quick SMART test",
-    sub: "About 2 minutes per drive",
+    sub: "About 2 minutes per drive, on every drive",
     options: [
       { id: "off", label: "Off", calendar: null },
       { id: "daily", label: "Daily, 2:00 am", calendar: "*-*-* 02:00" },
@@ -28,7 +28,7 @@ export const SCHEDULES = {
   },
   "smart-long": {
     label: "Full SMART test",
-    sub: "Several hours per hard drive",
+    sub: "Several hours per hard drive, on every drive",
     options: [
       { id: "off", label: "Off", calendar: null },
       { id: "monthly", label: "Monthly, 3rd Saturday 1:00 am", calendar: "Sat *-*-15..21 01:00" },

@@ -30,10 +30,10 @@ function commandDialog(title, intro, command) {
 
 function usbCard(model, ctx) {
   const usb = model.usb;
-  const head = cardHead("USB drive", "Dated full copies you can unplug and keep somewhere else",
+  const head = cardHead("USB backups", "Dated copies on a removable drive, kept away from the server",
     info("Each backup is a dated folder with a full copy of each dataset. Files that haven't changed are hard links to the previous folder, so they take no extra space, and any folder can be deleted without affecting the others. A checksum of every file is saved too, so Check can tell if the drive has damaged anything.", null));
   if (!usb) return h("section", { class: "card" }, head, h("div", { class: "error", text: "Couldn't read USB drives. Settings has the details." }));
-  if (!usb.drives.length) return h("section", { class: "card" }, head, h("div", { class: "empty", text: "Plug in a USB drive to back up to it." }));
+  if (!usb.drives.length) return h("section", { class: "card" }, head, h("div", { class: "empty", text: "No USB drive connected." }));
   return h("section", { class: "card" }, head, usb.drives.map((d) => usbDrive(d, usb, model, ctx)));
 }
 
@@ -95,7 +95,7 @@ function backupDialog(d, model, ctx) {
   update();
   modal({
     title: "Back up now",
-    intro: "Copies a snapshot of each dataset, so files changing during the copy don't matter. It keeps going if you close this tab.",
+    intro: "Each dataset is copied from a snapshot, so the copy is consistent even if files change during it. The backup continues if this tab is closed.",
     confirmLabel: "Start backup",
     body: [h("div", {}, boxes.map(([x, cb]) => h("label", { class: "check" }, cb, x.name, h("span", { class: "muted small", text: bytesIEC(x.used) })))), total],
     onConfirm: () => {
@@ -166,13 +166,14 @@ function storageLabel(storageId, model) {
   const s = (model.pveBackups.storage || []).find((x) => x.id === storageId);
   if (!s) return storageId;
   const ds = s.path ? model.datasets.find((d) => d.mountpoint === s.path) : null;
-  return ds ? ds.name : storageId;
+  if (ds) return ds.name;
+  return s.id === "local" ? "local (boot drive)" : storageId;
 }
 
 function pveCard(model, ctx) {
   const pb = model.pveBackups;
   const addBtn = h("button", { class: "btn primary", type: "button", disabled: !pb, onclick: () => jobDialog(null, model, ctx) }, icon("plus"), "Add backup job");
-  const head = cardHead("Containers and VMs", "Proxmox's own backup jobs. Restoring is done in the Proxmox web interface.", addBtn);
+  const head = cardHead("Proxmox backups", "Container and VM backups made by Proxmox. Restore them from the Proxmox web interface.");
   if (!pb) return h("section", { class: "card" }, head, h("div", { class: "error", text: "Couldn't read Proxmox backup jobs. Settings has the details." }));
 
   const guests = [...model.pve.containers.map((c) => ({ ...c, type: "lxc" })), ...model.pve.vms.map((v) => ({ ...v, type: "qemu" }))].sort((a, b) => a.id - b.id);
@@ -219,26 +220,30 @@ function pveCard(model, ctx) {
       h("td", {}, last ? h("div", { class: "actions" }, info("Restore from the guest's Backup tab in the Proxmox web interface. Deleting a backup file isn't done from here; these are the commands for each one:", list.map((f) => `pvesm free ${f.volid}`).join("\n"))) : null));
   });
 
+  const subhead = (title, sub, right) => h("div", { class: "subhead" }, h("div", {}, h("h3", { text: title }), sub ? h("div", { class: "sub", text: sub }) : null), right || null);
   return h("section", { class: "card" }, head,
     pb.running ? h("div", { class: "hint info", style: { marginTop: "0", marginBottom: "14px" } }, h("span", { class: "status-dot idle" }), "A backup job is running.") : null,
-    pb.jobs.length ? h("div", { class: "tablewrap", style: { marginBottom: "18px" } },
+    h("div", { class: "subsection" },
+    subhead("Backup jobs", "When backups run, what they include and where they're kept", addBtn),
+    pb.jobs.length ? h("div", { class: "tablewrap" },
       h("table", { class: "t" },
         h("thead", {}, h("tr", {},
           h("th", { scope: "col", style: { width: "22%" }, text: "Job" }), h("th", { scope: "col", style: { width: "30%" }, text: "Backs up" }),
           h("th", { scope: "col", style: { width: "20%" }, text: "Saved to" }), h("th", { scope: "col", style: { width: "14%" }, text: "Keeps" }), h("th", { scope: "col", style: { width: "14%" } }))),
-        h("tbody", {}, jobRows))) : h("div", { class: "muted", style: { marginBottom: "14px" }, text: "No backup jobs yet." }),
-    heavy.length ? h("div", { class: "hint warn", style: { marginTop: "0", marginBottom: "14px" } },
+        h("tbody", {}, jobRows))) : h("div", { class: "empty", text: "No backup jobs" }),
+    heavy.length ? h("div", { class: "hint warn" },
       h("span", { class: "status-dot warn" }),
       h("div", { style: { flex: "1" } }, `${heavy.map(guestLabel).join(", ")} has drives passed straight through, and backups copy those whole drives too.`),
-      info("Leave them out by adding backup=0 to each passed-through drive. Run in the Proxmox Shell:", heavy.flatMap((g) => g.passthrough.filter((p) => !p.noBackup).map((p) => `qm set ${g.id} --${p.key} ${p.value},backup=0`)).join("\n"))) : null,
-    h("h3", { class: "section-label", text: "What's covered" }),
+      info("Leave them out by adding backup=0 to each passed-through drive. Run in the Proxmox Shell:", heavy.flatMap((g) => g.passthrough.filter((p) => !p.noBackup).map((p) => `qm set ${g.id} --${p.key} ${p.value},backup=0`)).join("\n"))) : null),
+    h("div", { class: "subsection" },
+    subhead("Containers and VMs", "The latest backup of each"),
     h("div", { class: "tablewrap" },
       h("table", { class: "t" },
         h("thead", {}, h("tr", {},
           h("th", { scope: "col", style: { width: "26%" }, text: "Guest" }), h("th", { scope: "col", style: { width: "22%" }, text: "Backed up" }),
           h("th", { scope: "col", style: { width: "18%" }, text: "Latest" }), h("th", { scope: "col", style: { width: "12%" }, text: "Size" }),
           h("th", { scope: "col", style: { width: "10%" }, text: "Kept" }), h("th", { scope: "col", style: { width: "12%" } }))),
-        h("tbody", {}, guestRows))));
+        h("tbody", {}, guestRows)))));
 }
 
 function jobDialog(job, model, ctx) {
@@ -263,14 +268,22 @@ function jobDialog(job, model, ctx) {
   const onPool = model.datasets.filter((d) => d.depth > 0);
   const storages = pb.storage;
   const suggested = pool ? `${pool.name}/backups` : null;
+  // Only places on a data pool: Proxmox's built-in "local" storage lives on the boot drive.
+  const poolStorages = storages.filter((s) => s.path && onPool.some((d) => d.mountpoint === s.path));
   const where = h("select", { class: "sel", "aria-label": "Keep backups on" },
     suggested && !onPool.some((d) => d.name === suggested) ? h("option", { value: `new:${suggested}`, text: `New dataset ${suggested}` }) : null,
-    storages.map((s) => h("option", { value: `storage:${s.id}`, text: `${storageLabel(s.id, model)}${s.path ? "" : ` (${s.type})`}` })),
+    poolStorages.map((s) => h("option", { value: `storage:${s.id}`, text: storageLabel(s.id, model) })),
     onPool.filter((d) => !storages.some((s) => s.path === d.mountpoint)).map((d) => h("option", { value: `dataset:${d.name}`, text: d.name })));
   const guests = [...model.pve.containers.map((c) => ({ ...c, type: "lxc" })), ...model.pve.vms.map((v) => ({ ...v, type: "qemu" }))].sort((a, b) => a.id - b.id);
-  const allBox = h("input", { type: "checkbox", checked: true });
-  const picks = guests.map((g) => [g, h("input", { type: "checkbox", checked: true, disabled: true })]);
-  allBox.addEventListener("change", () => picks.forEach(([, cb]) => { cb.disabled = allBox.checked; }));
+  const picks = guests.map((g) => [g, h("input", { type: "checkbox", checked: true })]);
+  const allNote = h("span", { class: "field-hint" });
+  const note = () => {
+    const all = picks.every(([, cb]) => cb.checked);
+    allNote.textContent = all ? "Everything is selected, so containers and VMs added later are included too." : `${picks.filter(([, cb]) => cb.checked).length} of ${picks.length} selected.`;
+  };
+  picks.forEach(([, cb]) => cb.addEventListener("change", note));
+  note();
+  const setAll = (v) => { picks.forEach(([, cb]) => { cb.checked = v; }); note(); };
 
   modal({
     title: "Add backup job",
@@ -278,14 +291,17 @@ function jobDialog(job, model, ctx) {
     body: [
       h("div", { class: "form-grid" }, field("Keep backups on", where), field("When", schedule), field("How many to keep", keep)),
       h("div", {},
-        h("label", { class: "check" }, allBox, h("b", { text: "All containers and VMs" }), h("span", { class: "muted small", text: "including ones added later" })),
-        h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", columnGap: "16px", paddingLeft: "8px" } },
-          picks.map(([g, cb]) => h("label", { class: "check" }, cb, guestLabel(g))))),
+        h("div", { class: "subhead", style: { marginBottom: "4px" } }, h("span", { class: "field-label", style: { fontSize: "13px" }, text: "Containers and VMs" }),
+          h("div", { class: "select-links" }, linkButton("Select all", () => setAll(true)), linkButton("Deselect all", () => setAll(false)))),
+        h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", columnGap: "16px" } },
+          picks.map(([g, cb]) => h("label", { class: "check" }, cb, guestLabel(g)))),
+        allNote),
     ],
     confirmLabel: "Add job",
     onConfirm: () => {
       const vmids = picks.filter(([, cb]) => cb.checked).map(([g]) => g.id);
-      if (!allBox.checked && !vmids.length) return "Pick at least one container or VM";
+      const all = vmids.length === picks.length;
+      if (!vmids.length) return "Select at least one container or VM";
       if (!where.value) return "Pick where to keep the backups";
       const [kind, value] = [where.value.slice(0, where.value.indexOf(":")), where.value.slice(where.value.indexOf(":") + 1)];
       ctx.act("Adding backup job", async () => {
@@ -293,7 +309,7 @@ function jobDialog(job, model, ctx) {
           storage: kind === "storage" ? value : null,
           dataset: kind === "storage" ? null : value,
           create: kind === "new",
-          all: allBox.checked, vmids, schedule: schedule.value, keep: Number(keep.value),
+          all, vmids, schedule: schedule.value, keep: Number(keep.value),
         });
         return `Backup job added, saving to ${id}`;
       }, kind === "storage" ? PVE : [...PVE, "datasets", "pools"]);

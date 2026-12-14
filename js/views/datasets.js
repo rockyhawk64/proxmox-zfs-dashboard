@@ -69,7 +69,7 @@ function usedByTags(d) {
 // ---------- New dataset ----------
 
 const RECORD = [
-  { id: "131072", label: "A mix of files", hint: "128 KiB records, the ZFS default" },
+  { id: "131072", label: "General files", hint: "128 KiB records, the ZFS default" },
   { id: "1048576", label: "Large files: video, photos, disk images", hint: "1 MiB records, faster for big files read start to finish" },
 ];
 const COMPRESSION = [["", "Same as parent"], ["lz4", "LZ4 (fast)"], ["zstd", "ZSTD (smaller)"], ["off", "Off"]];
@@ -90,7 +90,7 @@ function newDialog(list, pool, ctx) {
   const name = h("input", { class: "input", type: "text", placeholder: "e.g. documents", "aria-label": "Name", autocomplete: "off" });
   const parent = h("select", { class: "sel", "aria-label": "Inside" },
     list.map((d) => h("option", { value: d.name, text: d.depth === 0 ? `${d.name} (top level)` : d.name })));
-  const record = h("select", { class: "sel", "aria-label": "Mostly holds" }, RECORD.map((r) => h("option", { value: r.id, text: r.label })));
+  const record = h("select", { class: "sel", "aria-label": "Optimised for" }, RECORD.map((r) => h("option", { value: r.id, text: r.label })));
   const recordHint = h("span", { class: "field-hint", text: RECORD[0].hint });
   record.addEventListener("change", () => { recordHint.textContent = RECORD.find((r) => r.id === record.value).hint; });
   const comp = h("select", { class: "sel", "aria-label": "Compression" }, COMPRESSION.map(([v, t]) => h("option", { value: v, text: t })));
@@ -111,7 +111,7 @@ function newDialog(list, pool, ctx) {
     body: [
       field("Name", name), preview,
       field("Inside", parent),
-      h("label", { class: "field" }, h("span", { class: "field-label", text: "Mostly holds" }), record, recordHint),
+      h("label", { class: "field" }, h("span", { class: "field-label", text: "Optimised for" }), record, recordHint),
       field("Compression", comp),
       field("Space limit (GiB)", limit, "Leave empty for no limit. Can be changed later."),
     ],
@@ -240,7 +240,7 @@ function usedByDetail(d) {
   if (u.nfs) items.push(h("span", { class: "pill info", text: "NFS" }));
   for (const s of u.storage) items.push(h("span", { class: "pill neutral", text: `Proxmox backups (${s.id})` }));
   for (const c of u.containers) if (c.ct.id !== sambaId) items.push(h("span", { class: "pill neutral", text: `CT ${c.ct.id} ${c.ct.name}` }));
-  return items.length ? h("div", { class: "tags" }, items) : h("div", { class: "muted small", text: "Nothing" });
+  return items.length ? h("div", { class: "tags" }, items) : h("div", { class: "muted small", text: "Not in use" });
 }
 
 function connect(d, model) {
@@ -279,10 +279,15 @@ function connect(d, model) {
   return h("div", { style: { display: "flex", flexDirection: "column", gap: "10px" } }, blocks);
 }
 
+// Deleting removes everything inside too, so anything using a child blocks it as well.
 function remove(d, list) {
-  const u = d.usedBy;
-  const users = [...u.smb.map((s) => `SMB share ${s.name}`), ...(u.nfs ? ["NFS"] : []), ...u.storage.map((s) => `Proxmox backups (${s.id})`), ...u.containers.filter((c) => c.ct.id !== sambaId).map((c) => `CT ${c.ct.id} ${c.ct.name}`)];
   const inside = list.filter((x) => x.name.startsWith(`${d.name}/`));
+  const users = [d, ...inside].flatMap((x) => {
+    const u = x.usedBy;
+    const where = x === d ? "" : ` (on ${x.name.slice(d.name.length + 1)})`;
+    return [...u.smb.map((s) => `SMB share ${s.name}${where}`), ...(u.nfs ? [`NFS${where}`] : []), ...u.storage.map((s) => `Proxmox backups (${s.id})${where}`),
+      ...u.containers.filter((c) => c.ct.id !== sambaId).map((c) => `CT ${c.ct.id} ${c.ct.name}${where}`)];
+  });
   const open = () => {
     if (users.length) {
       modal({ title: `Delete ${d.name}`, intro: `It's still used by ${users.join(", ")}. Stop using it there first.`, confirmLabel: "OK", body: [] });

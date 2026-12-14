@@ -183,7 +183,7 @@ function restoreCard(d) {
   if (!d.mountpoint || !d.mountpoint.startsWith("/")) return null;
   const path = `${d.mountpoint}/.zfs/snapshot/`;
   return h("section", { class: "card", style: { padding: "22px", display: "flex", flexDirection: "column", gap: "10px" } },
-    h("h2", { style: { fontSize: "16px" }, text: "Getting a file back" }),
+    h("h2", { style: { fontSize: "16px" }, text: "Restoring files" }),
     h("p", { style: { margin: "0", color: "#C9CFDA" }, text: "Every snapshot is a read-only folder. Copy files out of it to restore them:" }),
     h("div", { class: "code" }, h("span", { text: path }), copyButton(path)));
 }

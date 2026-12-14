@@ -44,7 +44,7 @@ function banner(pools) {
   if (!unhealthy.length) {
     return h("section", { class: "card banner ok" },
       h("div", { class: "banner-icon", text: "✓" }),
-      h("div", { class: "banner-text" }, h("h2", { text: "Everything looks good" }),
+      h("div", { class: "banner-text" }, h("h2", { text: "All pools healthy" }),
         parts.length ? parts.map((t) => h("p", { text: t })) : h("p", { text: pools.length === 1 ? "The pool is healthy" : `All ${pools.length} pools are healthy` })));
   }
   const worst = unhealthy.some((p) => stateClass(p.state) === "bad") ? "bad" : "warn";

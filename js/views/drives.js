@@ -33,7 +33,7 @@ function scanBanner(p) {
         h("b", { text: `${what} in ${p.name}` }),
         p.scan.percent !== null ? h("span", { text: `${Math.floor(p.scan.percent)}%` }) : null),
       p.scan.percent !== null ? bar(p.scan.percent) : null),
-    h("span", { class: "muted small", text: "Runs on the server, so this tab can be closed" }));
+    h("span", { class: "muted small", text: "Runs on the server. This tab can be closed." }));
 }
 
 function poolSection(pool, selected, ctx) {
@@ -158,13 +158,13 @@ function changes(d, pool, model, ctx) {
       info("RAIDZ drives are swapped one for one. Connect the new drive, then run this in the Proxmox Shell with its /dev/disk/by-id name:", `zpool replace ${pool.name} ${ref(d)} /dev/disk/by-id/<new drive>`)));
   }
   if (hasData.length) {
-    lines.push(h("div", { class: "line" }, h("span", { class: "muted", text: "Wipe a drive so it can be used" }),
+    lines.push(h("div", { class: "line" }, h("span", { class: "muted", text: "Wiping a drive" }),
       info("Drives with data on them can't be added. Wiping erases the drive, so check it's the right one before running its line:",
         hasData.map((o) => `wipefs -a ${o.disk.path}   # ${o.name}, ${o.disk.use.by}`).join("\n"))));
   }
   if (!lines.length) return null;
   return h("section", { class: "card", style: { padding: "22px" } },
-    h("div", { class: "card-head" }, h("h2", { text: "Change drives" })),
+    h("div", { class: "card-head" }, h("h2", { text: "Manage drives" })),
     busy ? h("div", { class: "muted small", style: { marginBottom: "6px" }, text: "Wait for copying to finish before changing drives again." }) : null,
     lines);
 }

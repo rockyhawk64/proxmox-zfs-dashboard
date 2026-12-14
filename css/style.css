@@ -212,7 +212,30 @@ pre.raw { background: var(--surface-2); border: 1px solid var(--border); border-
 
 /* Forms */
 .input { font-family: inherit; font-size: 13px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border-2); border-radius: 8px; padding: 7px 10px; min-height: 34px; }
-.input:focus, select.sel:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.input:focus, select.sel:focus { outline: none; border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+select.sel { min-height: 34px; }
+
+/* Checkboxes */
+input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 18px; height: 18px; margin: 0; flex-shrink: 0; border: 1.5px solid #4A5363; border-radius: 5px; background: var(--surface-2); display: inline-grid; place-content: center; cursor: pointer; }
+input[type="checkbox"]:hover { border-color: #6B7587; }
+input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+input[type="checkbox"]:checked::after { content: ""; width: 9px; height: 5px; border-left: 2px solid #fff; border-bottom: 2px solid #fff; transform: translateY(-1px) rotate(-45deg); }
+input[type="checkbox"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(59, 123, 255, 0.35); }
+input[type="checkbox"]:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Sliders: the filled part is painted from script (see settings.js) */
+input[type="range"] { appearance: none; -webkit-appearance: none; height: 6px; border-radius: 6px; background: var(--border); cursor: pointer; }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #E8ECF3; border: 3px solid var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #E8ECF3; border: 3px solid var(--accent); }
+input[type="range"]::-moz-range-progress { background: var(--accent); height: 6px; border-radius: 6px; }
+input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(59, 123, 255, 0.35); }
+
+/* Section inside a card, titled like the card's own sections */
+.subsection + .subsection { border-top: 1px solid var(--border); margin-top: 20px; padding-top: 18px; }
+.subhead { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+.subhead h3 { font-size: 15px; font-weight: 600; }
+.subhead .sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.select-links { display: flex; gap: 14px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
 .field .input, .field .sel { color: var(--text); }
@@ -238,7 +261,8 @@ pre.raw { background: var(--surface-2); border: 1px solid var(--border); border-
 .link-btn:hover { text-decoration-color: currentColor; }
 .link-btn.danger { color: var(--bad); text-decoration-color: rgba(255, 120, 110, 0.4); }
 .link-btn:disabled { opacity: 0.5; cursor: not-allowed; text-decoration: none; }
-.btn.danger-fill { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn.danger-fill { background: #8E2A23; border-color: #A8352D; color: #FFE4E1; }
+.btn.danger-fill:hover { background: #A8352D; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .actions { display: flex; align-items: center; gap: 2px; justify-content: flex-end; }
 

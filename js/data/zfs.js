@@ -114,6 +114,15 @@ function normaliseScan(s) {
     end: parseTime(s.end_time),
     errors: num(s.errors),
     percent: Number.isFinite(total) && total > 0 && Number.isFinite(done) ? Math.min(100, (done / total) * 100) : null,
+    done: Number.isFinite(done) ? done : null,
+    total: Number.isFinite(total) ? total : null,
+    // Speed over the current pass, for a time estimate.
+    rate: (() => {
+      const since = parseTime(s.pass_start) || parseTime(s.start_time);
+      const passDone = Number.isFinite(num(s.issued_bytes_per_scan)) ? num(s.issued_bytes_per_scan) : done;
+      const secs = since ? (Date.now() - since.getTime()) / 1000 : 0;
+      return secs > 30 && passDone > 0 ? passDone / secs : null;
+    })(),
   };
 }
 

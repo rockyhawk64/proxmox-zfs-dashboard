@@ -173,6 +173,7 @@ cockpit.transport.wait(() => {
     ticks++;
     if (document.hidden || busy || loading || document.querySelector(".overlay")) return;
     if (state.tab === "backups" && backupsRunning(model)) refresh(["usb", "pveBackups"]);
+    else if (["overview", "drives"].includes(state.tab) && model && model.pools.some((p) => p.scan && p.scan.running) && ticks % 4 !== 0) refresh(["pools"]);
     else if (ticks % 4 === 0 && ["overview", "drives"].includes(state.tab)) refresh();
   }, REFRESH_MS / 4);
 });

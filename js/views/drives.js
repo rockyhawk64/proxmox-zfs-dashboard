@@ -1,7 +1,7 @@
 // Drives: the selected pool's layout, the boot pool (always), drives not in any pool,
 // drive details, and adding or replacing a drive.
 
-import { h, bytesSI, years, num, titleState, stateClass, bar, shortModel, info, icon, linkButton, modal, field, copyButton } from "../util.js";
+import { h, bytesSI, bytesIEC, years, num, titleState, stateClass, bar, shortModel, info, icon, linkButton, modal, field, copyButton } from "../util.js";
 import { poolLayout, driveStatus, capacityLabel } from "./common.js";
 import { poolDrives } from "../data/index.js";
 import { attachDrive, clearErrors } from "../data/zfs.js";
@@ -26,14 +26,32 @@ export function renderDrives(model, ctx) {
 }
 
 function scanBanner(p) {
-  const what = p.scan.kind === "resilver" ? "Copying data" : "Scrubbing";
-  return h("section", { class: "card", style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px", background: "#121A28", borderColor: "#2B4470", padding: "16px 20px" } },
-    h("div", { style: { flex: "1 1 420px", display: "flex", flexDirection: "column", gap: "8px" } },
-      h("div", { style: { display: "flex", justifyContent: "space-between" } },
-        h("b", { text: `${what} in ${p.name}` }),
-        p.scan.percent !== null ? h("span", { text: `${Math.floor(p.scan.percent)}%` }) : null),
-      p.scan.percent !== null ? bar(p.scan.percent) : null),
-    h("span", { class: "muted small", text: "Runs on the server. This tab can be closed." }));
+  const sc = p.scan;
+  const resilver = sc.kind === "resilver";
+  const pctText = sc.percent !== null ? `${Math.floor(sc.percent)}%` : "";
+  const left = sc.rate && sc.total && sc.done !== null ? (sc.total - sc.done) / sc.rate : null;
+  const detail = [
+    sc.done !== null && sc.total ? `${bytesIEC(sc.done)} of ${bytesIEC(sc.total)}` : null,
+    left !== null ? `about ${duration(left)} left` : "working out time left",
+  ].filter(Boolean).join(", ");
+  return h("section", { class: "card scan-card" },
+    h("div", { class: "scan-icon", "aria-hidden": "true" }, icon(resilver ? "copy" : "check", 18)),
+    h("div", { class: "scan-body" },
+      h("div", { class: "scan-top" },
+        h("div", {},
+          h("b", { text: resilver ? `Copying onto the new drive in ${p.name}` : `Scrubbing ${p.name}` }),
+          h("div", { class: "muted small", text: `${detail}. Continues if this tab is closed.` })),
+        h("span", { class: "scan-pct", text: pctText })),
+      sc.percent !== null ? bar(sc.percent, "scan-bar") : null));
+}
+
+function duration(secs) {
+  if (secs < 90) return "a minute";
+  const m = Math.round(secs / 60);
+  if (m < 60) return `${m} minutes`;
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return rest >= 5 && h < 10 ? `${h} h ${rest} min` : `${h} hour${h === 1 ? "" : "s"}`;
 }
 
 function poolSection(pool, selected, ctx) {

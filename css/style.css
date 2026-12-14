@@ -295,3 +295,14 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(59
 .search { max-width: 260px; }
 .muted-row th, .muted-row td { color: var(--muted); }
 .bad-text { color: var(--bad); }
+
+/* Scrub / copy progress on the Drives page */
+.scan-card { display: flex; gap: 16px; align-items: center; padding: 18px 20px; background: linear-gradient(180deg, #131B2A, #111722); border-color: #263A5E; }
+.scan-icon { width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent-text); }
+.scan-body { flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.scan-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.scan-top b { font-size: 15px; }
+.scan-top .muted { margin-top: 3px; }
+.scan-pct { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.bar.scan-bar { height: 6px; }
+.bar.scan-bar > div { background: linear-gradient(90deg, #3B7BFF, #6AA0FF); transition: width 0.6s ease; }

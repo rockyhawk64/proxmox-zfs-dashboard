@@ -10,12 +10,17 @@ export const SANOID_CONF = "/etc/sanoid/sanoid.conf";
 export const PERIODS = ["hourly", "daily", "weekly", "monthly"];
 
 export async function loadSanoid() {
-  const script = "dpkg-query -W -f='${Status}\\n' sanoid 2>/dev/null || echo missing; systemctl is-active sanoid.timer 2>/dev/null; echo";
+  // The timer can be running while each run fails, so the services' last result and log are read too.
+  const script = "dpkg-query -W -f='${Status}\\n' sanoid 2>/dev/null || echo missing; systemctl is-active sanoid.timer 2>/dev/null; echo; "
+    + "systemctl is-failed sanoid.service sanoid-prune.service 2>/dev/null; echo @@; "
+    + "journalctl -u sanoid.service -u sanoid-prune.service -n 12 -o cat --no-pager 2>/dev/null";
   const [status, conf] = await Promise.all([
     logged("sanoid status", runLoose(["sh", "-c", script])).catch(() => ""),
     logged("sanoid.conf", readFile(SANOID_CONF)).catch(() => null),
   ]);
-  const [pkg = "", timer = ""] = String(status).split("\n");
+  const [head = "", log = ""] = String(status).split("@@\n");
+  const [pkg = "", timer = "", , failedMain = "", failedPrune = ""] = head.split("\n");
+  const failed = [failedMain, failedPrune].some((x) => x.trim() === "failed");
   const ini = parseIni(conf || "");
   const schedules = {};
   for (const section of ini.sections) {
@@ -34,6 +39,8 @@ export async function loadSanoid() {
   return {
     installed: /install ok installed/.test(pkg),
     timerActive: timer.trim() === "active",
+    failed,
+    log: failed ? log.trim().split("\n").filter((l) => !/^(Starting|Started|Finished|.*: (Main process exited|Failed with result|Deactivated))/.test(l)).slice(-6).join("\n") : "",
     exists: conf !== null,
     text: conf || "",
     schedules,
@@ -82,11 +89,19 @@ export async function saveSchedule(sanoid, dataset, values) {
   else if (existing) existing.lines = lines;
   else ini.sections.push({ name: dataset, lines });
 
+  await run(["mkdir", "-p", "/etc/sanoid"]);
+  // With no sections left, sanoid refuses to start ("cannot load sanoid.conf") and every run fails.
+  // An empty file instead makes systemd skip it quietly (ConditionFileNotEmpty), which is what "off" should mean.
+  if (!ini.sections.length) {
+    await cockpitWrite(SANOID_CONF, "");
+    await runLoose(["systemctl", "reset-failed", "sanoid.service", "sanoid-prune.service"]);
+    return;
+  }
   if (!ini.preamble.some((l) => l.includes("ZFS Dashboard"))) {
     ini.preamble.unshift("# Snapshot schedules. Sections for datasets are edited by ZFS Dashboard; anything else is left alone.");
   }
-  await run(["mkdir", "-p", "/etc/sanoid"]);
   await cockpitWrite(SANOID_CONF, serialiseIni(ini));
+  await runLoose(["systemctl", "reset-failed", "sanoid.service", "sanoid-prune.service"]);
 }
 
 function cockpitWrite(path, text) {

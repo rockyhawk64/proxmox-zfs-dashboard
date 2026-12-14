@@ -36,6 +36,14 @@ function sanoidNotice(sanoid, ctx) {
       h("div", { style: { flex: "1" } }, h("b", { text: "Automatic snapshots need sanoid." }), " Install it in the Proxmox Shell, then refresh:"),
       h("div", { class: "code", style: { minWidth: "260px" } }, h("span", { text: "apt install sanoid" }), copyButton("apt install sanoid")));
   }
+  if (sanoid.failed) {
+    return h("section", { class: "card hint warn", style: { marginTop: "0", alignItems: "flex-start" } },
+      h("span", { class: "status-dot warn", style: { marginTop: "5px" } }),
+      h("div", { style: { flex: "1", display: "flex", flexDirection: "column", gap: "8px" } },
+        h("div", {}, h("b", { text: "Sanoid's last run failed, so snapshots aren't being taken or cleaned up." }), " Its error:"),
+        h("pre", { class: "raw", style: { margin: "0", maxHeight: "160px" }, text: sanoid.log || "No log lines found. Run: journalctl -u sanoid -n 30" })),
+      info("Once the cause is fixed, the next run (within 15 minutes) clears this. To check straight away:", "systemctl start sanoid.service && systemctl status sanoid.service"));
+  }
   if (!sanoid.timerActive) {
     return h("section", { class: "card hint warn", style: { marginTop: "0" } },
       h("span", { class: "status-dot warn" }),

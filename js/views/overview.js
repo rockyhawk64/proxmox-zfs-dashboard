@@ -65,11 +65,15 @@ function stats(model) {
   const notOk = drives.length - okDrives;
 
   return h("section", { class: "grid-stats" },
-    h("div", { class: "card" },
+    dataPools.length ? h("div", { class: "card" },
       h("div", { class: "stat-label", text: "Space used" }),
       h("div", { class: "stat-value" }, bytesIEC(alloc), " ", h("span", { class: "unit", text: `of ${bytesIEC(size)}` })),
       bar(pct(alloc, size)),
-      h("div", { class: "muted small", style: { marginTop: "8px" }, text: `${bytesIEC(size - alloc)} free · ${Math.round(pct(alloc, size))}% full` })),
+      h("div", { class: "muted small", style: { marginTop: "8px" }, text: `${bytesIEC(size - alloc)} free · ${Math.round(pct(alloc, size))}% full` }))
+      : h("div", { class: "card" },
+        h("div", { class: "stat-label", text: "Space used" }),
+        h("div", { class: "stat-value", text: "—" }),
+        h("div", { class: "muted small", text: "No data pool imported" })),
     h("div", { class: "card" },
       h("div", { class: "stat-label", text: "Drives" }),
       h("div", { class: "stat-value", text: notOk ? `${okDrives} of ${drives.length} OK` : `${drives.length} healthy` }),
@@ -77,7 +81,7 @@ function stats(model) {
     h("div", { class: "card" },
       h("div", { class: "stat-label", text: "Last scrub" }),
       h("div", { class: "stat-value", text: scrubbed ? `${scrubbed.errors || 0} errors` : "—" }),
-      h("div", { class: "muted small", text: scrubbed ? scrubbed.end.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) : "No scrub recorded on data pools" })),
+      h("div", { class: "muted small", text: scrubbed ? scrubbed.end.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) : dataPools.length ? "No scrub recorded yet" : "No data pool imported" })),
     h("div", { class: "card" },
       h("div", { class: "stat-label", text: "Snapshots" }),
       h("div", { class: "stat-value", text: `${snaps} kept` }),
@@ -125,7 +129,7 @@ function datasetsCard(datasets, dataPools, ctx) {
     top.length ? top.map((d) => h("div", { style: { marginBottom: "14px" } },
       h("div", { class: "fact", style: { border: "none", padding: "0 0 6px" } },
         h("span", { text: d.name.split("/").slice(1).join("/") }), h("span", { class: "muted", text: bytesIEC(d.used) })),
-      bar(pct(d.used, poolSize[d.pool])))) : h("div", { class: "empty", text: "No datasets yet" }));
+      bar(pct(d.used, poolSize[d.pool])))) : h("div", { class: "empty", text: dataPools.length ? "No datasets yet" : "No data pool imported yet" }));
 }
 
 function poolsCard(pools) {

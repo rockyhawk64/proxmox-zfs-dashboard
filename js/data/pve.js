@@ -34,9 +34,23 @@ export async function loadProxmox() {
     } catch { /* container config unreadable: just no mount info */ }
   }));
 
+  const vmList = await logged("pvesh qemu", runJSON(["pvesh", "get", `/nodes/${node}/qemu`, "--output-format", "json"])).catch(() => []);
+  const vms = (Array.isArray(vmList) ? vmList : []).map((v) => ({ id: Number(v.vmid), name: v.name || `VM ${v.vmid}`, status: v.status, passthrough: [] }));
+  await Promise.all(vms.map(async (vm) => {
+    try {
+      const cfg = await logged(`pvesh qemu ${vm.id} config`, runJSON(["pvesh", "get", `/nodes/${node}/qemu/${vm.id}/config`, "--output-format", "json"]));
+      for (const [key, value] of Object.entries(cfg || {})) {
+        if (!/^(scsi|sata|virtio|ide)\d+$/.test(key)) continue;
+        const source = String(value).split(",")[0];
+        if (source.startsWith("/dev/")) vm.passthrough.push(source);
+      }
+    } catch { /* unreadable VM config */ }
+  }));
+
   return {
     node,
     version,
+    vms,
     ip,
     containers,
     storage: (Array.isArray(storage) ? storage : []).map((s) => ({

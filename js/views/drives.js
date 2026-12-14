@@ -1,6 +1,6 @@
 // Drives: the selected pool's layout, the boot pool (always), drives not in any pool, and drive details.
 
-import { h, bytesSI, years, num, titleState, stateClass, bar } from "../util.js";
+import { h, bytesSI, years, num, titleState, stateClass, bar, shortModel } from "../util.js";
 import { poolLayout, driveStatus, capacityLabel } from "./common.js";
 import { poolDrives } from "../data/index.js";
 
@@ -49,16 +49,24 @@ function freeDrives(model) {
     h("div", { class: "pool-head" }, h("h2", { text: "Not in a pool" })),
     h("div", { class: "freelist" }, free.map((disk) => {
       const s = disk.smart;
-      const name = (s && (s.family || s.model)) || disk.model || disk.name;
+      const name = shortModel(s, disk.model || disk.name);
       const facts = [disk.tran ? disk.tran.toUpperCase() : null, s && s.passed === false ? "SMART failed" : s && s.available ? "SMART passed" : null,
-        disk.mounted.length ? `mounted at ${disk.mounted[0]}` : "empty"].filter(Boolean).join(" · ");
+        contents(disk)].filter(Boolean).join(" · ");
       return h("div", { class: "freeitem" },
         h("div", { class: "freeitem-left" },
-          h("span", { class: "led idle" }),
+          h("span", { class: `led ${disk.passedTo ? "info" : "idle"}` }),
           h("div", {},
             h("div", {}, h("b", { text: `${name} ${bytesSI(disk.size)}` }), h("span", { class: "mono muted small", text: `  ${disk.name}` })),
             h("div", { class: "muted small", text: facts }))));
     })));
+}
+
+function contents(disk) {
+  if (disk.passedTo) return `Passed through to VM ${disk.passedTo.id} · ${disk.passedTo.name}`;
+  if (disk.fstypes.includes("zfs_member")) return "Holds a ZFS pool that isn't imported here";
+  if (disk.mounted.length) return `Mounted at ${disk.mounted[0]}`;
+  if (disk.fstypes.length) return `Has ${[...new Set(disk.fstypes)].join(", ")}`;
+  return disk.partitions ? "Has partitions" : "Empty";
 }
 
 function detail(d, pool) {

@@ -6,6 +6,8 @@ import { loadPools, loadDatasets, loadBootPool } from "./zfs.js";
 import { loadDisks, resolveVdevPaths, parseById } from "./disks.js";
 import { loadProxmox, loadSamba, loadNfs } from "./pve.js";
 import { loadMemory } from "./system.js";
+import { loadSanoid } from "./snapshots.js";
+import { loadHostSettings } from "./settings.js";
 
 function message(err) {
   return String((err && (err.message || err.problem)) || err || "unknown error");
@@ -15,7 +17,7 @@ export async function loadAll() {
   const errors = {};
   const safe = (key, promise) => promise.catch((err) => { errors[key] = message(err); return null; });
 
-  const [pools, datasets, diskInfo, bootPool, pve, nfs, memory] = await Promise.all([
+  const [pools, datasets, diskInfo, bootPool, pve, nfs, memory, sanoid, host] = await Promise.all([
     safe("ZFS pools", loadPools()),
     safe("ZFS datasets", loadDatasets()),
     safe("Drives", loadDisks()),
@@ -23,13 +25,25 @@ export async function loadAll() {
     safe("Proxmox", loadProxmox()),
     safe("NFS", loadNfs()),
     safe("Memory", loadMemory()),
+    safe("Sanoid", loadSanoid()),
+    safe("Host settings", loadHostSettings()),
   ]);
   const samba = pve ? await safe("Samba", loadSamba(pve.containers)) : null;
 
   // ---- Link ZFS drives to physical disks ----
   const poolList = pools || [];
   const allLeaves = poolList.flatMap((p) => p.groups.flatMap((g) => g.disks));
-  const real = (await safe("Drive paths", resolveVdevPaths(allLeaves.map((l) => l.path)))) || new Map();
+  const vms = (pve && pve.vms) || [];
+  const passPaths = vms.flatMap((vm) => vm.passthrough);
+  const real = (await safe("Drive paths", resolveVdevPaths([...allLeaves.map((l) => l.path), ...passPaths]))) || new Map();
+  if (diskInfo) {
+    for (const vm of vms) {
+      for (const p of vm.passthrough) {
+        const disk = diskInfo.partToDisk.get(real.get(p) || p);
+        if (disk) disk.passedTo = vm;
+      }
+    }
+  }
   const used = new Set();
   for (const pool of poolList) {
     pool.boot = pool.name === bootPool;
@@ -80,6 +94,8 @@ export async function loadAll() {
     samba,
     nfs,
     memory,
+    sanoid,
+    host,
     errors,
     loadedAt: new Date(),
   };

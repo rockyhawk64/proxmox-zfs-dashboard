@@ -10,7 +10,7 @@ const EXTRA_CLASSES = [["logs", "Log"], ["l2cache", "Cache"], ["spares", "Spare"
 export async function loadPools() {
   const [status, list] = await Promise.all([
     logged("zpool status -j --json-int", runJSON(["zpool", "status", "-j", "--json-int"])),
-    logged("zpool list -j --json-int", runJSON(["zpool", "list", "-j", "--json-int", "-o", "name,size,allocated,free,capacity,health"])),
+    logged("zpool list -j --json-int", runJSON(["zpool", "list", "-j", "--json-int", "-o", "name,size,allocated,free,capacity,health,autoexpand"])),
   ]);
 
   const pools = [];
@@ -32,6 +32,7 @@ export async function loadPools() {
       size: num(prop("size")),
       alloc: num(prop("allocated")),
       free: num(prop("free")),
+      autoexpand: prop("autoexpand") === "on",
       scan: normaliseScan(p.scan_stats),
       errorCount: num(p.error_count),
       groups,
@@ -122,7 +123,7 @@ function parseTime(t) {
 
 // ---------- Datasets ----------
 
-const DATASET_PROPS = ["used", "available", "referenced", "mountpoint", "compression", "compressratio", "recordsize", "atime", "quota", "sharenfs", "casesensitivity", "acltype"];
+const DATASET_PROPS = ["used", "usedbysnapshots", "available", "referenced", "mountpoint", "compression", "compressratio", "recordsize", "atime", "quota", "sharenfs", "casesensitivity", "acltype"];
 
 export async function loadDatasets() {
   const [list, snapText] = await Promise.all([
@@ -147,6 +148,7 @@ export async function loadDatasets() {
       depth: parts.length - 1,
       hidden: parts.some((seg, i) => i > 0 && seg.startsWith(".")),
       used: num(p("used")),
+      usedBySnapshots: num(p("usedbysnapshots")),
       available: num(p("available")),
       referenced: num(p("referenced")),
       mountpoint: p("mountpoint"),

@@ -7,6 +7,7 @@ import { renderOverview } from "./views/overview.js";
 import { renderDatasets } from "./views/datasets.js";
 import { renderDrives } from "./views/drives.js";
 import { renderSettings } from "./views/settings.js";
+import { renderSnapshots, clearSnapshotCache } from "./views/snapshots.js";
 import { placeholder } from "./views/common.js";
 
 const TABS = [
@@ -17,11 +18,14 @@ const TABS = [
   { id: "snapshots", label: "Snapshots", sub: "Point-in-time copies of your datasets", pool: true },
   { id: "backups", label: "Backups", sub: "Copies that survive losing the pool itself", pool: true },
   { id: "drives", label: "Drives", sub: "Physical drives, how they're grouped, and their health", pool: true },
-  { id: "settings", label: "Settings", sub: "What the dashboard is connected to" },
+  { id: "settings", label: "Settings", sub: "Connections, memory, health checks and pool options" },
 ];
 
 const REFRESH_MS = 60_000;
-const state = { tab: "overview", pool: null, dataset: null, drive: null };
+const state = { tab: "overview", pool: null, dataset: null, drive: null, snapDataset: null };
+let toast = null;
+let toastTimer = null;
+let busy = false;
 let model = null;
 let loading = false;
 let lastError = null;
@@ -41,7 +45,22 @@ function save() {
 const ctx = {
   state,
   pool: null,
+  render: () => render(),
   set(patch) { Object.assign(state, patch); save(); render(); },
+  // Run a change on the server with visible progress, then reload everything.
+  async act(label, fn) {
+    if (busy) return;
+    busy = true;
+    showToast("info", `${label}…`, 0);
+    try {
+      const result = await fn();
+      showToast("ok", typeof result === "string" ? result : `${label}: done`);
+    } catch (err) {
+      showToast("bad", `${label} failed: ${String((err && (err.message || err.problem)) || err)}`, 0);
+    }
+    busy = false;
+    await refresh();
+  },
   go(tab, opts = {}) {
     state.tab = tab;
     if (opts.pool) state.pool = opts.pool;
@@ -53,8 +72,16 @@ const ctx = {
   },
 };
 
+function showToast(level, text, ms = 6000) {
+  toast = { level, text };
+  clearTimeout(toastTimer);
+  if (ms) toastTimer = setTimeout(() => { toast = null; render(); }, ms);
+  render();
+}
+
 async function refresh() {
   if (loading) return;
+  clearSnapshotCache();
   loading = true;
   render();
   try {
@@ -99,7 +126,11 @@ function render() {
   if (!model) body = h("div", { class: "loading", text: lastError ? `Couldn't load: ${lastError}` : "Loading…" });
   else body = pageFor(tab.id);
 
-  root.replaceChildren(header, h("div", { class: "tabbar" }, tabs, picker), ...[].concat(body));
+  const toastEl = toast ? h("div", { class: `toast ${toast.level}`, role: "status" },
+    h("span", { text: toast.text }),
+    h("button", { class: "btn sm", type: "button", text: "Dismiss", onclick: () => { toast = null; render(); } })) : null;
+
+  root.replaceChildren(header, h("div", { class: "tabbar" }, tabs, picker), ...(toastEl ? [toastEl] : []), ...[].concat(body).filter(Boolean));
 }
 
 function pageFor(id) {
@@ -110,7 +141,7 @@ function pageFor(id) {
       case "drives": return renderDrives(model, ctx);
       case "settings": return renderSettings(model, ctx);
       case "people": return placeholder("People & sharing comes in phase 3", "Adding people, giving access to datasets, and managing SMB shares and NFS exports.");
-      case "snapshots": return placeholder("Snapshots come in phase 2", "Snapshot schedules, retention, browsing and restoring files.");
+      case "snapshots": return renderSnapshots(model, ctx);
       case "backups": return placeholder("Backups come in phase 4", "USB drive backups and the Proxmox container backup job.");
       default: return placeholder("Not found", "");
     }
@@ -122,5 +153,6 @@ function pageFor(id) {
 
 cockpit.transport.wait(() => {
   refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
+  // Auto-refresh only on read-only pages, so it never wipes something you are editing.
+  setInterval(() => { if (!document.hidden && ["overview", "drives"].includes(state.tab)) refresh(); }, REFRESH_MS);
 });

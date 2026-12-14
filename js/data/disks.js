@@ -5,7 +5,7 @@ import { run, runJSON, runLoose, logged, num } from "../util.js";
 const SKIP = /^(loop|ram|zram|zd|sr|fd|md|dm-|nbd)/;
 
 export async function loadDisks() {
-  const tree = await logged("lsblk -J", runJSON(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,ROTA,MOUNTPOINTS"]));
+  const tree = await logged("lsblk -J", runJSON(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,ROTA,MOUNTPOINTS,FSTYPE"]));
   const disks = [];
   const partToDisk = new Map();
 
@@ -20,14 +20,20 @@ export async function loadDisks() {
       tran: dev.tran || "",
       rotational: dev.rota === true || dev.rota === "1" || dev.rota === 1,
       mounted: [],
+      fstypes: [],
+      partitions: 0,
+      passedTo: null,
       smart: null,
     };
     partToDisk.set(disk.path, disk);
     walk(dev.children || [], (child) => {
       partToDisk.set(child.path || `/dev/${child.name}`, disk);
+      disk.partitions++;
+      if (child.fstype) disk.fstypes.push(child.fstype);
       for (const m of child.mountpoints || []) if (m) disk.mounted.push(m);
     });
     for (const m of dev.mountpoints || []) if (m) disk.mounted.push(m);
+    if (dev.fstype) disk.fstypes.push(dev.fstype);
     disks.push(disk);
   }
 

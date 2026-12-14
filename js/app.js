@@ -1,7 +1,7 @@
 // ZFS Dashboard — app shell: tabs, pool switch, loading and refreshing.
 
 /* global cockpit */
-import { h, iconButton } from "./util.js";
+import { h, icon, iconButton } from "./util.js";
 import { loadAll } from "./data/index.js";
 import { renderOverview } from "./views/overview.js";
 import { renderDatasets } from "./views/datasets.js";
@@ -52,6 +52,7 @@ const ctx = {
   async act(label, fn, reload = null) {
     if (busy) { toast("bad", "Another change is still running. Try again in a moment."); return; }
     busy = true;
+    ctx.setBusy(true);
     const t = toast("info", `${label}…`, 0);
     try {
       const result = await fn();
@@ -62,6 +63,7 @@ const ctx = {
     busy = false;
     clearSnapshotCache();
     await refresh(reload);
+    ctx.setBusy(false);
   },
   go(tab, opts = {}) {
     state.tab = tab;
@@ -95,22 +97,46 @@ function toast(level, text, ms = 5000) {
 }
 ctx.toast = toast;
 
+// While loading, the page stays as it is (no redraw, no flicker); a thin bar at the top shows activity.
+const loadBar = h("div", { class: "load-bar", "aria-hidden": "true" });
+document.body.append(loadBar);
+function setLoading(on) {
+  loading = on;
+  loadBar.classList.toggle("on", on || busy);
+  const btn = root.querySelector(".refresh-btn");
+  if (btn) { btn.disabled = on; btn.classList.toggle("spinning", on); }
+}
+ctx.setBusy = (on) => loadBar.classList.toggle("on", on || loading);
+
 async function refresh(only = null) {
   if (loading) return;
   if (!only) clearSnapshotCache();
-  loading = true;
-  render();
+  setLoading(true);
   try {
     model = await loadAll(only ? model : null, only);
     lastError = null;
   } catch (err) {
     lastError = String((err && err.message) || err);
   }
-  loading = false;
+  setLoading(false);
   render();
 }
 
+// Redraw the page, keeping the scroll position and whichever control had focus.
 function render() {
+  const scroll = window.scrollY;
+  const active = document.activeElement && root.contains(document.activeElement) ? document.activeElement : null;
+  const key = active ? (active.getAttribute("aria-label") || active.textContent || "").trim() : null;
+  const tagName = active ? active.tagName : null;
+  draw();
+  if (key) {
+    const match = [...root.querySelectorAll(tagName)].find((el) => (el.getAttribute("aria-label") || el.textContent || "").trim() === key);
+    if (match) match.focus({ preventScroll: true });
+  }
+  window.scrollTo(0, scroll);
+}
+
+function draw() {
   const tab = TABS.find((t) => t.id === state.tab) || TABS[0];
   const dataPools = model ? model.dataPools : [];
   if (!dataPools.some((p) => p.name === state.pool)) state.pool = dataPools[0] ? dataPools[0].name : null;
@@ -119,8 +145,8 @@ function render() {
   const header = h("header", { class: "top" },
     h("div", {}, h("h1", { text: tab.label }), h("div", { class: "subtitle", text: tab.sub })),
     h("div", { style: { display: "flex", alignItems: "center", gap: "12px" } },
-      model ? h("span", { class: "muted small", text: loading ? "Refreshing…" : `Updated ${model.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` }) : null,
-      h("button", { class: "btn", type: "button", text: "Refresh", disabled: loading, onclick: () => refresh() })));
+      model ? h("span", { class: "muted small", text: `Updated ${model.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` }) : null,
+      h("button", { class: `btn refresh-btn ${loading ? "spinning" : ""}`.trim(), type: "button", disabled: loading, onclick: () => refresh() }, icon("refresh"), "Refresh")));
 
   const tabs = h("nav", { class: "tabs", "aria-label": "Sections" },
     TABS.map((t) => t.divider
@@ -171,7 +197,8 @@ cockpit.transport.wait(() => {
   let ticks = 0;
   setInterval(() => {
     ticks++;
-    if (document.hidden || busy || loading || document.querySelector(".overlay")) return;
+    const typing = document.activeElement && root.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+    if (document.hidden || busy || loading || typing || document.querySelector(".overlay")) return;
     if (state.tab === "backups" && backupsRunning(model)) refresh(["usb", "pveBackups"]);
     else if (["overview", "drives"].includes(state.tab) && model && model.pools.some((p) => p.scan && p.scan.running) && ticks % 4 !== 0) refresh(["pools"]);
     else if (ticks % 4 === 0 && ["overview", "drives"].includes(state.tab)) refresh();

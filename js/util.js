@@ -147,6 +147,7 @@ const ICONS = {
   check: "M5 12l5 5 9-10",
   key: "M15 7a4 4 0 1 1-3.5 6H9v2H7v2H4v-3l5.5-5.5A4 4 0 0 1 15 7zM16 9h.01",
   camera: "M4 8h3l2-3h6l2 3h3v11H4zM12 11a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  refresh: "M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4",
 };
 
 export function icon(name, size = 16) {
@@ -200,8 +201,11 @@ export function info(text, command) {
     const same = openPop && openPop.btn === btn;
     closePop();
     if (same) return;
-    const pop = h("div", { class: "info-pop", role: "tooltip" },
-      h("div", { text }),
+    const paras = (Array.isArray(text) ? text : [text]).map((p) => (Array.isArray(p)
+      ? h("ul", {}, p.map((li) => h("li", { text: li })))
+      : h("p", { text: p })));
+    const pop = h("div", { class: `info-pop ${Array.isArray(text) ? "wide" : ""}`.trim(), role: "tooltip" },
+      paras,
       command ? h("div", { class: "pop-code" }, h("pre", { text: command }), copyButton(command)) : null);
     document.body.append(pop);
     const r = btn.getBoundingClientRect();

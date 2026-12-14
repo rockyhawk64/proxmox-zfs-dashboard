@@ -37,9 +37,10 @@ export async function loadUsb(disks) {
 echo "@@drive $m"; cat "$m/${MARKER}" 2>/dev/null; echo
 echo "@@df"; df -B1 --output=size,avail "$m" | tail -n 1
 echo "@@status"; cat "$m/backups/.status" 2>/dev/null
-for d in "$m"/backups/*/; do [ -f "$d/info.json" ] || continue; echo "@@backup $(basename "$d")"; cat "$d/info.json"; echo; [ -f "$d/verify.json" ] && { echo "@@verify"; cat "$d/verify.json"; echo; }; done
-done`;
-    const out = await logged("usb drives", run(["sh", "-c", script, "sh", ...open.map((d) => d.mountpoint)])).catch(() => "");
+for d in "$m"/backups/*/; do [ -f "$d/info.json" ] || continue; echo "@@backup $(basename "$d")"; cat "$d/info.json"; echo; if [ -f "$d/verify.json" ]; then echo "@@verify"; cat "$d/verify.json"; echo; fi; done
+done
+true`;
+    const out = await logged("usb drives", runLoose(["sh", "-c", script, "sh", ...open.map((d) => d.mountpoint)])).catch(() => "");
     for (const chunk of out.split("@@drive ").slice(1)) {
       const mp = chunk.slice(0, chunk.indexOf("\n"));
       const d = open.find((x) => x.mountpoint === mp);

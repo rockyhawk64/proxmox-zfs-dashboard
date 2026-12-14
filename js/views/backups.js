@@ -31,7 +31,17 @@ function commandDialog(title, intro, command) {
 function usbCard(model, ctx) {
   const usb = model.usb;
   const head = cardHead("USB backups", "Dated copies on a removable drive, kept away from the server",
-    info("Each backup is a dated folder with a full copy of each dataset. Files that haven't changed are hard links to the previous folder, so they take no extra space, and any folder can be deleted without affecting the others. A checksum of every file is saved too, so Check can tell if the drive has damaged anything.", null));
+    info([
+      "Each backup is a dated folder in backups/ on the drive, holding a complete copy of every dataset you picked.",
+      [
+        "Every folder is complete. Copy any one of them somewhere and you get every file, nothing missing.",
+        "Files that didn't change since the last backup are hard links: the same file stored once but appearing in both folders. That's why later backups take little space.",
+        "Deleting an old folder never affects the others. A file's space is freed only when no folder uses it any more.",
+        "Each dataset is copied from a snapshot, so files changing during the backup don't matter.",
+        "A checksum of every file is saved alongside, so Check can tell if the drive has damaged anything.",
+      ],
+      "The drive uses ext4, which Windows can't open directly. To restore, plug it into the server and copy files out over a share, or read it on a Linux PC.",
+    ], null));
   if (!usb) return h("section", { class: "card" }, head, h("div", { class: "error", text: "Couldn't read USB drives. Settings has the details." }));
   if (!usb.drives.length) return h("section", { class: "card" }, head, h("div", { class: "empty", text: "No USB drive connected." }));
   return h("section", { class: "card" }, head, usb.drives.map((d) => usbDrive(d, usb, model, ctx)));

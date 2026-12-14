@@ -187,6 +187,11 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
 .info-btn { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #3A4250; background: transparent; color: var(--muted); font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 0; flex-shrink: 0; }
 .info-btn:hover, .info-btn.open { border-color: var(--accent); color: var(--accent-text); }
 .info-pop { position: fixed; z-index: 50; width: 340px; max-width: calc(100vw - 16px); background: #0B0D11; border: 1px solid var(--border-2); border-radius: 10px; padding: 12px; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5); font-size: 13px; line-height: 1.45; color: var(--text); }
+.info-pop.wide { width: 420px; }
+.info-pop p { margin: 0 0 8px; }
+.info-pop p:last-of-type { margin-bottom: 0; }
+.info-pop ul { margin: 0 0 8px; padding-left: 18px; }
+.info-pop li { margin-bottom: 4px; }
 .pop-code { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
 .pop-code pre { margin: 0; flex: 1; font-family: var(--mono); font-size: 11.5px; color: var(--accent-text); white-space: pre-wrap; word-break: break-all; user-select: text; }
 
@@ -306,3 +311,12 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(59
 .scan-pct { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .bar.scan-bar { height: 6px; }
 .bar.scan-bar > div { background: linear-gradient(90deg, #3B7BFF, #6AA0FF); transition: width 0.6s ease; }
+
+/* Activity bar across the top while loading or saving */
+.load-bar { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 70; overflow: hidden; opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+.load-bar.on { opacity: 1; }
+.load-bar::after { content: ""; position: absolute; top: 0; bottom: 0; width: 30%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: load-slide 1.1s ease-in-out infinite; }
+@keyframes load-slide { from { left: -30%; } to { left: 100%; } }
+.refresh-btn.spinning svg { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .load-bar::after, .refresh-btn.spinning svg { animation: none; } }

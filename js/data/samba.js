@@ -13,13 +13,11 @@ export const FILES_USER = "nas";
 export async function loadSamba(pve, config) {
   const containers = pve.containers;
   const running = containers.filter((c) => c.status === "running");
-  const found = [];
-  await Promise.all(running.map(async (ct) => {
-    const out = await logged(`samba check CT ${ct.id}`,
-      run(["sh", "-c", `timeout 15 pct exec ${Number(ct.id)} -- test -f ${CONF} && echo yes || echo no`])).catch(() => "no");
-    if (out.trim() === "yes") found.push(ct);
-  }));
-  found.sort((a, b) => a.id - b.id);
+  // One quick look through each running container's root (/proc/<pid>/root) instead of a pct exec per container.
+  const check = `for id in "$@"; do pid=$(lxc-info -n "$id" -p -H 2>/dev/null); [ -n "$pid" ] && [ -f "/proc/$pid/root${CONF}" ] && echo "$id"; done; true`;
+  const found0 = running.length ? await logged("samba check", run(["sh", "-c", check, "sh", ...running.map((c) => String(c.id))])).catch(() => "") : "";
+  const ids = new Set(String(found0).split("\n").map((l) => Number(l.trim())).filter(Boolean));
+  const found = running.filter((c) => ids.has(c.id));
   // The container picked before is stopped: say so instead of quietly using another one.
   const chosen = containers.find((c) => c.id === Number(config && config.sambaContainer));
   if (chosen && chosen.status !== "running") return { container: null, stopped: chosen, candidates: found, users: [], shares: [] };
@@ -36,9 +34,7 @@ export async function loadSamba(pve, config) {
   for (const l of grp.split("\n")) { const p = l.split(":"); if (p.length > 3) groups.set(p[0], { gid: Number(p[2]), members: p[3] ? p[3].split(",").filter(Boolean) : [] }); }
   const users = pdb.split("\n").map((l) => l.split(":")[0].trim()).filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((name) => ({ name }));
 
-  const pending = await logged(`pending CT ${ct.id}`, run(["pvesh", "get", `/nodes/${pve.node}/lxc/${ct.id}/pending`, "--output-format", "json"]))
-    .then((t) => JSON.parse(t)).catch(() => []);
-  const pendingKeys = new Set((Array.isArray(pending) ? pending : []).filter((p) => p.pending !== undefined || p.delete).map((p) => p.key));
+  const pendingKeys = ct.pending || new Set();
 
   const ini = parseIni(conf);
   const files = passwd.get(FILES_USER) || null;

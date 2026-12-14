@@ -25,15 +25,15 @@ function statusLine(name, sub, status, level = "ok") {
 
 function connected(model) {
   const { pve, pools, samba, nfs, sanoid } = model;
-  const data = pools.filter((p) => !p.boot).map((p) => `${p.name} (data)`);
-  const boot = pools.filter((p) => p.boot).map((p) => `${p.name} (boot, view only)`);
+  const data = pools.filter((p) => !p.boot).map((p) => p.name);
+  const boot = pools.filter((p) => p.boot).map((p) => `${p.name} (boot)`);
   const sambaCt = samba && samba.container;
   return h("section", { class: "card wide" },
     h("div", { class: "card-head" }, h("h2", { text: "Connected to" })),
-    statusLine("Proxmox VE", pve ? `Version ${pve.version || "unknown"} · node ${pve.node}` : "Couldn't read Proxmox details", pve ? "Connected" : "Not found", pve ? "ok" : "warn"),
-    statusLine("ZFS pools", pools.length ? [...data, ...boot].join(" · ") : "No pools imported", pools.length ? `${pools.length} found` : "None", pools.length ? "ok" : "warn"),
+    statusLine("Proxmox VE", pve ? `Version ${pve.version || "unknown"} on ${pve.node}` : "Couldn't read Proxmox details", pve ? "Connected" : "Not found", pve ? "ok" : "warn"),
+    statusLine("ZFS pools", pools.length ? [...data, ...boot].join(", ") : "No pools imported", pools.length ? `${pools.length} found` : "None", pools.length ? "ok" : "warn"),
     statusLine("Samba",
-      sambaCt ? `Container ${sambaCt.id} · ${sambaCt.name} · ${samba.shares.length} share${samba.shares.length === 1 ? "" : "s"}${samba.candidates.length > 1 ? ` · ${samba.candidates.length} containers have Samba` : ""}` : "No running container has /etc/samba/smb.conf",
+      sambaCt ? `Container ${sambaCt.id} ${sambaCt.name}, ${samba.shares.length} share${samba.shares.length === 1 ? "" : "s"}` : "No running container has /etc/samba/smb.conf",
       sambaCt ? "Detected" : "Not found", sambaCt ? "ok" : "idle"),
     statusLine(h("span", {}, "Sanoid ", h("span", { class: "muted small", text: "automatic snapshots" })),
       sanoid && sanoid.installed ? (sanoid.timerActive ? "Checks every 15 minutes" : "Installed, timer not running") : "To enable: apt install sanoid",
@@ -70,9 +70,10 @@ function cache(model, ctx) {
       h("span", { style: { fontSize: "24px", fontWeight: "700" } }, bytesIEC(mem.arcSize), " ", h("span", { class: "muted", style: { fontSize: "14px", fontWeight: "500" }, text: `of ${bytesIEC(mem.arcMax)} limit` })),
       h("span", { class: "muted small", text: mem.hitRate === null ? "" : `${Math.round(mem.hitRate)}% of reads from cache` })),
     h("div", { style: { margin: "10px 0 6px" } }, bar(pct(mem.arcSize, mem.arcMax))),
-    h("div", { class: "muted small", text: `Host has ${bytesIEC(mem.total)} RAM · ${bytesIEC(mem.available)} available${persisted ? "" : " · limit not saved for reboots yet"}` }),
-    h("div", { class: `hint ${mem.advice.level === "ok" ? "" : mem.advice.level}`.trim() },
-      h("span", { class: `status-dot ${mem.advice.level === "ok" ? "" : mem.advice.level === "info" ? "idle" : "warn"}`.trim() }),
+    h("div", { class: "muted small", text: `${bytesIEC(mem.total)} RAM in the host, ${bytesIEC(mem.available)} free` }),
+    persisted ? null : h("div", { class: "small chip-sub warn", style: { marginTop: "4px" }, text: "Current limit isn't saved, so it resets on reboot" }),
+    mem.advice.level === "ok" ? null : h("div", { class: `hint ${mem.advice.level}` },
+      h("span", { class: `status-dot ${mem.advice.level === "info" ? "idle" : "warn"}` }),
       h("div", {}, h("b", { text: mem.advice.title }), " ", mem.advice.text)),
     h("div", { style: { marginTop: "16px", display: "flex", flexDirection: "column", gap: "8px" } },
       h("div", { style: { display: "flex", justifyContent: "space-between" } }, h("span", { text: "Cache limit" }), valueText),
@@ -114,7 +115,7 @@ function poolOptions(model, ctx) {
       const rootDs = model.datasets.find((d) => d.name === p.name);
       const comp = rootDs ? String(rootDs.compression || "") : "";
       const compSelect = h("select", { class: "sel", "aria-label": `Compression for new datasets in ${p.name}` },
-        [...new Set([comp, ...COMPRESSION].filter(Boolean))].map((c) => h("option", { value: c, text: c === "lz4" ? "LZ4 · fast" : c === "zstd" ? "ZSTD · smaller" : c === "off" ? "Off" : c, selected: c === comp })));
+        [...new Set([comp, ...COMPRESSION].filter(Boolean))].map((c) => h("option", { value: c, text: c === "lz4" ? "LZ4 (fast)" : c === "zstd" ? "ZSTD (smaller)" : c === "off" ? "Off" : c, selected: c === comp })));
       compSelect.addEventListener("change", () => ctx.act(`Setting ${p.name} compression`, () => setDefaultCompression(p.name, compSelect.value)));
       const sw = h("button", {
         class: "btn sm", type: "button", role: "switch", "aria-checked": p.autoexpand ? "true" : "false",
@@ -148,7 +149,7 @@ function diagnostics(model) {
     h("div", { class: "card-head" },
       h("h2", { text: "Diagnostics" }),
       h("div", { style: { display: "flex", gap: "8px" } }, toggle, copyButton(all(), "Copy all"))),
-    h("div", { class: "muted small", style: { marginBottom: "8px" }, text: `${entries.length} commands · ${failed ? `${failed} failed` : "all OK"}. Copy all and paste it into a chat if something looks wrong.` }),
+    h("div", { class: "muted small", style: { marginBottom: "8px" }, text: `${entries.length} commands, ${failed ? `${failed} failed` : "all OK"}` }),
     errors.length ? h("div", { class: "error", style: { marginBottom: "10px" }, text: errors.map(([k, v]) => `${k}: ${v}`).join("\n") }) : null,
     listEl);
 }

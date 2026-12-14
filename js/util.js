@@ -37,6 +37,17 @@ export function runLoose(argv) {
   return run(["sh", "-c", '"$@"; exit 0', "sh", ...argv]);
 }
 
+// Run a command and feed it text on stdin (passwords, file contents).
+export function runInput(argv, input) {
+  const proc = cockpit.spawn(argv, { superuser: "try", err: "message" });
+  proc.input(input);
+  return proc;
+}
+
+export function writeFile(path, text) {
+  return cockpit.file(path, { superuser: "try" }).replace(text);
+}
+
 export async function runJSON(argv) {
   const out = await run(argv);
   return JSON.parse(out);

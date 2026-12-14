@@ -2,6 +2,9 @@
 // The plugin only edits sanoid.conf sections for datasets you change; everything else is kept as-is.
 
 import { run, runLoose, readFile, logged, num } from "../util.js";
+import { parseIni, serialiseIni } from "./ini.js";
+
+export { parseIni, serialiseIni };
 
 export const SANOID_CONF = "/etc/sanoid/sanoid.conf";
 export const PERIODS = ["hourly", "daily", "weekly", "monthly"];
@@ -54,13 +57,13 @@ export function describe(s) {
   if (!s || !s.autosnap) return { label: "Off", keeps: "—" };
   const on = PERIODS.filter((p) => s[p] > 0);
   if (!on.length) return { label: "Off", keeps: "—" };
-  return { label: on[0].charAt(0).toUpperCase() + on[0].slice(1), keeps: on.map((p) => `${s[p]} ${p}`).join(" · ") };
+  return { label: on[0].charAt(0).toUpperCase() + on[0].slice(1), keeps: on.map((p) => `${s[p]} ${p}`).join(", ") };
 }
 
 export function coverage(period, count) {
-  if (!count) return "off";
+  if (!count) return "";
   const unit = { hourly: "hour", daily: "day", weekly: "week", monthly: "month" }[period];
-  return count === 1 ? `covers the past ${unit}` : `covers the past ${count} ${unit}s`;
+  return count === 1 ? `Last ${unit}` : `Last ${count} ${unit}s`;
 }
 
 // Save one dataset's schedule. All zeros removes the dataset's section (schedule off).
@@ -120,38 +123,3 @@ export async function enableSanoidTimer() {
   await run(["systemctl", "enable", "--now", "sanoid.timer"]);
 }
 
-// ---- Tiny INI parser that keeps comments, order and unknown keys ----
-
-export function parseIni(text) {
-  const preamble = [];
-  const sections = [];
-  let current = null;
-  for (const raw of String(text).split("\n")) {
-    const header = raw.trim().match(/^\[(.+)\]$/);
-    if (header) {
-      current = { name: header[1].trim(), lines: [] };
-      sections.push(current);
-      continue;
-    }
-    (current ? current.lines : preamble).push(raw);
-  }
-  for (const s of sections) {
-    while (s.lines.length && !s.lines[s.lines.length - 1].trim()) s.lines.pop();
-    s.values = {};
-    for (const l of s.lines) {
-      const m = l.replace(/[#;].*$/, "").match(/^\s*([^=]+?)\s*=\s*(.*?)\s*$/);
-      if (m) s.values[m[1].toLowerCase()] = m[2];
-    }
-  }
-  while (preamble.length && !preamble[preamble.length - 1].trim()) preamble.pop();
-  return { preamble, sections };
-}
-
-export function serialiseIni(ini) {
-  const out = [...ini.preamble];
-  for (const s of ini.sections) {
-    if (out.length) out.push("");
-    out.push(`[${s.name}]`, ...s.lines);
-  }
-  return `${out.join("\n")}\n`;
-}

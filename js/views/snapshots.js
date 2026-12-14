@@ -12,7 +12,10 @@ export function clearSnapshotCache() { cache.clear(); }
 export function renderSnapshots(model, ctx) {
   const pool = ctx.pool;
   if (!pool) return [h("section", { class: "card empty", text: "No data pool found." })];
-  const list = model.datasets.filter((d) => d.pool === pool.name);
+  // The pool's top level is a dataset too, but files rarely live there; only list it when it's in use.
+  const list = model.datasets.filter((d) => d.pool === pool.name
+    && (d.depth > 0 || d.snapshots > 0 || (model.sanoid && model.sanoid.schedules[d.name])));
+  if (!list.length) return [h("section", { class: "card empty", text: "This pool has no datasets yet. Create one on the Datasets page." })];
   const selected = list.find((d) => d.name === ctx.state.snapDataset) || list.find((d) => d.depth > 0) || list[0];
   const sanoid = model.sanoid;
 
@@ -84,7 +87,7 @@ function snapshotList(d, ctx) {
   const shortName = d.depth === 0 ? d.name : d.name.split("/").slice(1).join("/");
   const count = entry && entry.list ? entry.list.length : d.snapshots;
   const head = h("div", { class: "card-head" },
-    h("h2", { text: `${shortName} · ${count} snapshot${count === 1 ? "" : "s"}` }),
+    h("h2", {}, shortName, h("span", { class: "muted", style: { fontWeight: "400" }, text: `  ${count} snapshot${count === 1 ? "" : "s"}` })),
     h("button", { class: "btn primary", type: "button", text: "Take snapshot now",
       onclick: () => ctx.act(`Snapshot of ${shortName}`, async () => { const n = await takeSnapshot(d.name); cache.delete(d.name); return `Created ${n}`; }) }));
 
@@ -135,11 +138,12 @@ function scheduleEditor(d, sanoid, ctx) {
     drafts.set(d.name, next);
     ctx.render();
   };
-  const labels = { hourly: "Every hour, keep last", daily: "Every day, keep last", weekly: "Every week, keep last", monthly: "Every month, keep last" };
+  const labels = { hourly: "Hourly", daily: "Daily", weekly: "Weekly", monthly: "Monthly" };
 
   return h("section", { class: "card", style: { padding: "22px" } },
     h("div", { class: "card-head" }, h("h2", { text: `${shortName} schedule` }),
       current && current.from !== d.name ? h("span", { class: "muted small", text: `Following ${current.from}` }) : null),
+    h("div", { class: "muted small", style: { margin: "-6px 0 4px" }, text: "How many of each to keep" }),
     PERIODS.map((p) => h("div", { class: "line" },
       h("div", {}, labels[p], h("div", { class: "sub", text: coverage(p, draft[p]) })),
       h("div", { style: { display: "flex", alignItems: "center", gap: "6px" } },

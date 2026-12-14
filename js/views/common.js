@@ -23,8 +23,8 @@ export function driveFacts(d) {
   const bits = [];
   if (s && Number.isFinite(s.temp)) bits.push(`${Math.round(s.temp)} °C`);
   const y = s ? years(s.hours) : null;
-  if (y) bits.push(`${y} on`);
-  return bits.join(" · ");
+  if (y) bits.push(`${y} old`);
+  return bits.join(", ");
 }
 
 export function capacityLabel(d) {
@@ -62,9 +62,10 @@ export function driveBox(d, pool, selected, onClick) {
   },
   h("span", { class: "dbox-top" },
     h("span", { class: `led ${st.cls === "ok" ? "" : st.cls}`.trim() }),
-    h("span", { class: "muted small", text: d.kernelName || "missing" })),
+    h("span", { class: "muted small", text: d.kernelName || "" })),
   h("span", { class: "dbox-name", text: d.display }),
-  h("span", { class: "muted", text: [capacityLabel(d), d.smart && d.smart.nvme ? "NVMe" : ""].filter(Boolean).join(" · ") }),
+  h("span", { class: "muted", text: capacityLabel(d) }),
+  d.smart && d.smart.nvme ? h("span", { class: "muted small", text: "NVMe" }) : null,
   h("span", { class: "grow" }),
   lines,
   h("span", { class: "mono muted small", text: d.serial || "" }),
@@ -76,12 +77,12 @@ export function poolLayout(pool, selectedId, onSelect) {
   return h("div", { class: "groups" },
     pool.groups.map((g) => {
       const size = g.disks.map((d) => num(d.capacity)).filter(Number.isFinite);
-      const label = g.kind === "single" ? g.label : `${g.label}`;
-      const extra = [g.disks.length > 1 ? `${g.disks.length} drives` : null, size.length ? bytesSI(Math.min(...size)) + (g.kind === "mirror" ? " each" : "") : null].filter(Boolean).join(" · ");
+      const label = g.label;
+      const extra = [g.disks.length > 1 ? `${g.disks.length} drives` : null, size.length ? bytesSI(Math.min(...size)) + (g.kind === "mirror" ? " each" : "") : null].filter(Boolean).join(", ");
       return h("div", { class: `group ${g.disks.length < 2 ? "single" : ""}`.trim() },
         h("div", { class: "boxes" }, g.disks.map((d) => driveBox(d, pool, d.id === selectedId, () => onSelect(d)))),
         h("div", { class: "bracket" }),
-        h("div", { class: "group-label" }, label, extra ? h("span", { text: ` · ${extra}` }) : null));
+        h("div", { class: "group-label" }, label, extra ? h("div", { class: "muted small", text: extra }) : null));
     }));
 }
 

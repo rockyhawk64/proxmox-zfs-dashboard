@@ -26,13 +26,11 @@ function banner(pools) {
   }
   const unhealthy = pools.filter((p) => String(p.state).toUpperCase() !== "ONLINE");
   const scanning = pools.filter((p) => p.scan && p.scan.running);
-  const ordered = [...pools].sort((a, b) => (String(a.state).toUpperCase() === "ONLINE") - (String(b.state).toUpperCase() === "ONLINE"));
-  const parts = ordered.map((p) => {
+  const parts = unhealthy.map((p) => {
     const drives = poolDrives(p);
     const off = drives.filter((d) => String(d.state).toUpperCase() !== "ONLINE");
-    if (!off.length && String(p.state).toUpperCase() === "ONLINE") return `${p.name} healthy`;
     const kinds = [...new Set(off.map((d) => titleState(d.state).toLowerCase()))].join(", ");
-    return off.length ? `${p.name} · ${off.length} of ${drives.length} drives ${kinds}` : `${p.name} ${titleState(p.state).toLowerCase()}`;
+    return off.length ? `${p.name} has ${off.length} of ${drives.length} drives ${kinds}` : `${p.name} is ${titleState(p.state).toLowerCase()}`;
   });
   for (const p of scanning) {
     const what = p.scan.kind === "resilver" ? "copying data" : "scrubbing";
@@ -42,7 +40,8 @@ function banner(pools) {
   if (!unhealthy.length) {
     return h("section", { class: "card banner ok" },
       h("div", { class: "banner-icon", text: "✓" }),
-      h("div", { class: "banner-text" }, h("h2", { text: "Everything looks good" }), h("p", { text: parts.join(" · ") })));
+      h("div", { class: "banner-text" }, h("h2", { text: "Everything looks good" }),
+        parts.length ? parts.map((t) => h("p", { text: t })) : h("p", { text: pools.length === 1 ? "The pool is healthy" : `All ${pools.length} pools are healthy` })));
   }
   const worst = unhealthy.some((p) => stateClass(p.state) === "bad") ? "bad" : "warn";
   const first = unhealthy[0];
@@ -51,7 +50,7 @@ function banner(pools) {
     : `${unhealthy.length} pools need attention`;
   return h("section", { class: `card banner ${worst}` },
     h("div", { class: "banner-icon", text: "!" }),
-    h("div", { class: "banner-text" }, h("h2", { text: title }), h("p", { text: parts.join(" · ") })));
+    h("div", { class: "banner-text" }, h("h2", { text: title }), parts.map((t) => h("p", { text: t }))));
 }
 
 function stats(model) {
@@ -69,7 +68,7 @@ function stats(model) {
       h("div", { class: "stat-label", text: "Space used" }),
       h("div", { class: "stat-value" }, bytesIEC(alloc), " ", h("span", { class: "unit", text: `of ${bytesIEC(size)}` })),
       bar(pct(alloc, size)),
-      h("div", { class: "muted small", style: { marginTop: "8px" }, text: `${bytesIEC(size - alloc)} free · ${Math.round(pct(alloc, size))}% full` }))
+      h("div", { class: "muted small", style: { marginTop: "8px" }, text: `${bytesIEC(size - alloc)} free` }))
       : h("div", { class: "card" },
         h("div", { class: "stat-label", text: "Space used" }),
         h("div", { class: "stat-value", text: "—" }),
@@ -98,14 +97,14 @@ function drivesCard(pools, ctx) {
   const rows = [];
   for (const pool of ordered) {
     for (const g of pool.groups) {
-      const label = pool.boot ? (pool.groups.length > 1 ? `Boot · ${g.label}` : "Boot") : `${pool.name} · ${g.label}`;
+      const label = pool.boot ? (pool.groups.length > 1 ? `Boot ${g.label.toLowerCase()}` : "Boot") : g.label;
       const chips = [];
       g.disks.forEach((d, i) => {
         if (i) chips.push(h("span", { class: "link", "aria-hidden": "true" }));
         chips.push(driveChip(d, pool, () => ctx.go("drives", { pool: pool.boot ? null : pool.name, drive: d.id })));
       });
       rows.push(h("div", { class: "vrow" },
-        h("div", { class: "vlabel" }, h("b", { text: label }), h("span", { class: "muted small", text: pool.boot ? `${pool.name} · view only` : groupSize(g) })),
+        h("div", { class: "vlabel" }, h("b", { text: label }), h("span", { class: "muted small", text: pool.boot ? pool.name : [pool.name, groupSize(g)].filter(Boolean).join(", ") })),
         h("div", { class: "chips" }, chips)));
     }
   }
@@ -142,14 +141,15 @@ function poolsCard(pools) {
           h("span", {}, h("b", { class: "mono", text: p.name }), p.boot ? h("span", { class: "muted small", text: "  boot" }) : null),
           h("span", { class: `pill ${cls === "idle" ? "neutral" : cls}`, text: titleState(p.state) })),
         bar(pct(p.alloc, p.size), pct(p.alloc, p.size) > 85 ? "warn" : ""),
-        h("div", { class: "muted small", style: { marginTop: "6px" }, text: `${bytesIEC(p.alloc)} of ${bytesIEC(p.size)} used${scanText(p)}` }));
+        h("div", { class: "muted small", style: { marginTop: "6px" }, text: `${bytesIEC(p.alloc)} of ${bytesIEC(p.size)} used` }),
+        scanText(p) ? h("div", { class: "muted small", text: scanText(p) }) : null);
     }));
 }
 
 function scanText(p) {
   const s = p.scan;
   if (!s) return "";
-  if (s.running) return ` · ${s.kind === "resilver" ? "copying" : "scrubbing"}${s.percent !== null ? ` ${Math.floor(s.percent)}%` : ""}`;
-  if (s.end) return ` · last ${s.kind} ${s.end.toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
+  if (s.running) return `${s.kind === "resilver" ? "Copying" : "Scrubbing"}${s.percent !== null ? ` ${Math.floor(s.percent)}%` : ""}`;
+  if (s.end) return `Last ${s.kind} ${s.end.toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
   return "";
 }

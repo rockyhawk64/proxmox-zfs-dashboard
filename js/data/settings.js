@@ -10,11 +10,11 @@ const UNIT_DIR = "/etc/systemd/system";
 // Preset schedules: value → systemd OnCalendar (null = off).
 export const SCHEDULES = {
   scrub: {
-    label: "Scrub all pools",
-    sub: "Reads every block and repairs errors from the mirror · includes the boot pool",
+    label: "Scrub",
+    sub: "Reads every block to find and repair damage",
     options: [
-      { id: "builtin", label: "Monthly · 2nd Sunday (built in)", calendar: null },
-      { id: "weekly", label: "Weekly · Sunday 3:00 am", calendar: "Sun *-*-* 03:00" },
+      { id: "builtin", label: "Monthly, 2nd Sunday (built in)", calendar: null },
+      { id: "weekly", label: "Weekly, Sunday 3:00 am", calendar: "Sun *-*-* 03:00" },
     ],
   },
   "smart-short": {
@@ -22,16 +22,16 @@ export const SCHEDULES = {
     sub: "About 2 minutes per drive",
     options: [
       { id: "off", label: "Off", calendar: null },
-      { id: "daily", label: "Daily · 2:00 am", calendar: "*-*-* 02:00" },
-      { id: "weekly", label: "Weekly · Saturday 2:00 am", calendar: "Sat *-*-* 02:00" },
+      { id: "daily", label: "Daily, 2:00 am", calendar: "*-*-* 02:00" },
+      { id: "weekly", label: "Weekly, Saturday 2:00 am", calendar: "Sat *-*-* 02:00" },
     ],
   },
   "smart-long": {
     label: "Full SMART test",
-    sub: "Several hours per hard drive · runs in the background",
+    sub: "Several hours per hard drive",
     options: [
       { id: "off", label: "Off", calendar: null },
-      { id: "monthly", label: "Monthly · 3rd Saturday 1:00 am", calendar: "Sat *-*-15..21 01:00" },
+      { id: "monthly", label: "Monthly, 3rd Saturday 1:00 am", calendar: "Sat *-*-15..21 01:00" },
     ],
   },
 };

@@ -8,21 +8,23 @@ import { renderDatasets } from "./views/datasets.js";
 import { renderDrives } from "./views/drives.js";
 import { renderSettings } from "./views/settings.js";
 import { renderSnapshots, clearSnapshotCache } from "./views/snapshots.js";
+import { renderPeople } from "./views/people.js";
+import { renderBackups, backupsRunning } from "./views/backups.js";
 import { placeholder } from "./views/common.js";
 
 const TABS = [
   { id: "overview", label: "Overview", sub: "Every pool, drive and dataset at a glance" },
-  { id: "people", label: "People & sharing", sub: "Who can open which datasets, and how they're shared" },
+  { id: "people", label: "People & sharing", sub: "Who can sign in, what they can open, and NFS" },
   { divider: true },
   { id: "datasets", label: "Datasets", sub: "Folders on your pool, each with its own settings and snapshots", pool: true },
   { id: "snapshots", label: "Snapshots", sub: "Point-in-time copies of your datasets", pool: true },
-  { id: "backups", label: "Backups", sub: "Copies that survive losing the pool itself", pool: true },
+  { id: "backups", label: "Backups", sub: "Copies that survive losing the pool", pool: true },
   { id: "drives", label: "Drives", sub: "Physical drives, how they're grouped, and their health", pool: true },
   { id: "settings", label: "Settings", sub: "Connections, memory, health checks and pool options" },
 ];
 
 const REFRESH_MS = 60_000;
-const state = { tab: "overview", pool: null, dataset: null, drive: null, snapDataset: null };
+const state = { tab: "overview", pool: null, dataset: null, drive: null, snapDataset: null, newDataset: false, addPerson: false, pwFor: null };
 let toast = null;
 let toastTimer = null;
 let busy = false;
@@ -63,6 +65,7 @@ const ctx = {
   },
   go(tab, opts = {}) {
     state.tab = tab;
+    state.newDataset = false; state.addPerson = false; state.pwFor = null;
     if (opts.pool) state.pool = opts.pool;
     if (opts.drive) state.drive = opts.drive;
     if (opts.dataset) state.dataset = opts.dataset;
@@ -140,9 +143,9 @@ function pageFor(id) {
       case "datasets": return renderDatasets(model, ctx);
       case "drives": return renderDrives(model, ctx);
       case "settings": return renderSettings(model, ctx);
-      case "people": return placeholder("People & sharing comes in phase 3", "Adding people, giving access to datasets, and managing SMB shares and NFS exports.");
+      case "people": return renderPeople(model, ctx);
       case "snapshots": return renderSnapshots(model, ctx);
-      case "backups": return placeholder("Backups come in phase 4", "USB drive backups and the Proxmox container backup job.");
+      case "backups": return renderBackups(model, ctx);
       default: return placeholder("Not found", "");
     }
   } catch (err) {
@@ -154,5 +157,9 @@ function pageFor(id) {
 cockpit.transport.wait(() => {
   refresh();
   // Auto-refresh only on read-only pages, so it never wipes something you are editing.
-  setInterval(() => { if (!document.hidden && ["overview", "drives"].includes(state.tab)) refresh(); }, REFRESH_MS);
+  // Backups also refresh while a backup is running, to follow its progress.
+  setInterval(() => {
+    if (document.hidden) return;
+    if (["overview", "drives"].includes(state.tab) || (state.tab === "backups" && backupsRunning(model))) refresh();
+  }, REFRESH_MS);
 });

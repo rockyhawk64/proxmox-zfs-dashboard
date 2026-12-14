@@ -3,8 +3,12 @@
 
 import { shortModel } from "../util.js";
 import { loadPools, loadDatasets, loadBootPool } from "./zfs.js";
-import { loadDisks, resolveVdevPaths, parseById } from "./disks.js";
-import { loadProxmox, loadSamba, loadNfs } from "./pve.js";
+import { run, logged } from "../util.js";
+import { loadDisks, resolveVdevPaths, parseById, diskUse } from "./disks.js";
+import { loadProxmox, loadNfs } from "./pve.js";
+import { loadSamba } from "./samba.js";
+import { loadConfig } from "./config.js";
+import { loadUsb, loadPveBackups } from "./backups.js";
 import { loadMemory } from "./system.js";
 import { loadSanoid } from "./snapshots.js";
 import { loadHostSettings } from "./settings.js";
@@ -17,7 +21,7 @@ export async function loadAll() {
   const errors = {};
   const safe = (key, promise) => promise.catch((err) => { errors[key] = message(err); return null; });
 
-  const [pools, datasets, diskInfo, bootPool, pve, nfs, memory, sanoid, host] = await Promise.all([
+  const [pools, datasets, diskInfo, bootPool, pve, nfs, memory, sanoid, host, config] = await Promise.all([
     safe("ZFS pools", loadPools()),
     safe("ZFS datasets", loadDatasets()),
     safe("Drives", loadDisks()),
@@ -27,19 +31,24 @@ export async function loadAll() {
     safe("Memory", loadMemory()),
     safe("Sanoid", loadSanoid()),
     safe("Host settings", loadHostSettings()),
+    loadConfig(),
   ]);
-  const samba = pve ? await safe("Samba", loadSamba(pve.containers)) : null;
+  const [samba, pveBackups, usb] = await Promise.all([
+    pve ? safe("Samba", loadSamba(pve, config)) : null,
+    pve ? safe("Proxmox backups", loadPveBackups(pve)) : null,
+    diskInfo ? safe("USB drives", loadUsb(diskInfo.disks)) : null,
+  ]);
 
   // ---- Link ZFS drives to physical disks ----
   const poolList = pools || [];
   const allLeaves = poolList.flatMap((p) => p.groups.flatMap((g) => g.disks));
   const vms = (pve && pve.vms) || [];
-  const passPaths = vms.flatMap((vm) => vm.passthrough);
+  const passPaths = vms.flatMap((vm) => vm.passthrough.map((p) => p.path));
   const real = (await safe("Drive paths", resolveVdevPaths([...allLeaves.map((l) => l.path), ...passPaths]))) || new Map();
   if (diskInfo) {
     for (const vm of vms) {
       for (const p of vm.passthrough) {
-        const disk = diskInfo.partToDisk.get(real.get(p) || p);
+        const disk = diskInfo.partToDisk.get(real.get(p.path) || p.path);
         if (disk) disk.passedTo = vm;
       }
     }
@@ -66,6 +75,8 @@ export async function loadAll() {
   }
   const disks = diskInfo ? diskInfo.disks : [];
   const freeDisks = disks.filter((d) => !used.has(d.path));
+  freeDisks.push(...await safe("Test drive files", spareImageFiles(allLeaves)) || []);
+  for (const d of freeDisks) d.use = diskUse(d);
 
   // ---- Link datasets to shares, container mounts and Proxmox storage ----
   const visible = (datasets || []).filter((d) => !d.hidden && d.pool !== bootPool);
@@ -93,6 +104,9 @@ export async function loadAll() {
     pve,
     samba,
     nfs,
+    usb,
+    pveBackups,
+    config,
     memory,
     sanoid,
     host,
@@ -104,4 +118,23 @@ export async function loadAll() {
 // Every drive of a pool, flat.
 export function poolDrives(pool) {
   return pool ? pool.groups.flatMap((g) => g.disks) : [];
+}
+
+// Pools built from files (test pools) get their unused sibling *.img files offered as spare drives,
+// so adding and replacing drives can be tried without real hardware.
+async function spareImageFiles(leaves) {
+  const files = leaves.map((l) => l.path).filter((p) => p && p.startsWith("/") && !p.startsWith("/dev/"));
+  if (!files.length) return [];
+  const dirs = [...new Set(files.map((p) => p.slice(0, p.lastIndexOf("/"))))];
+  const script = 'for d in "$@"; do for f in "$d"/*.img; do [ -f "$f" ] && stat -c "%s %n" "$f"; done; done; true';
+  const out = await logged("test drive files", run(["sh", "-c", script, "sh", ...dirs]));
+  const found = out.split("\n").filter(Boolean).map((l) => {
+    const i = l.indexOf(" ");
+    return { size: Number(l.slice(0, i)), path: l.slice(i + 1) };
+  });
+  for (const leaf of leaves) { const f = found.find((x) => x.path === leaf.path); if (f) leaf.capacity = f.size; }
+  return found.filter((f) => !files.includes(f.path)).map((f) => ({
+    name: f.path.split("/").pop(), path: f.path, byId: f.path, size: f.size, model: "", serial: "", tran: "", file: true,
+    mounted: [], fstypes: [], holders: [], parts: [], partitions: 0, passedTo: null, smart: null,
+  }));
 }

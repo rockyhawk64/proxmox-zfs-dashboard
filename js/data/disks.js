@@ -4,8 +4,12 @@ import { run, runJSON, runLoose, logged, num } from "../util.js";
 
 const SKIP = /^(loop|ram|zram|zd|sr|fd|md|dm-|nbd)/;
 
+const COLUMNS = "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,ROTA,MOUNTPOINTS,FSTYPE,UUID,LABEL";
+
 export async function loadDisks() {
-  const tree = await logged("lsblk -J", runJSON(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,ROTA,MOUNTPOINTS,FSTYPE"]));
+  // ID-LINK (the /dev/disk/by-id name) needs util-linux 2.39+; fall back without it.
+  const tree = await logged("lsblk -J", runJSON(["lsblk", "-J", "-b", "-o", `${COLUMNS},ID-LINK`]))
+    .catch(() => logged("lsblk -J", runJSON(["lsblk", "-J", "-b", "-o", COLUMNS])));
   const disks = [];
   const partToDisk = new Map();
 
@@ -14,6 +18,7 @@ export async function loadDisks() {
     const disk = {
       name: dev.name,
       path: dev.path || `/dev/${dev.name}`,
+      byId: dev["id-link"] ? `/dev/disk/by-id/${dev["id-link"]}` : null,
       size: num(dev.size),
       model: (dev.model || "").trim(),
       serial: (dev.serial || "").trim(),
@@ -21,19 +26,28 @@ export async function loadDisks() {
       rotational: dev.rota === true || dev.rota === "1" || dev.rota === 1,
       mounted: [],
       fstypes: [],
+      holders: [], // LVM volumes, RAID arrays, encrypted volumes built on this disk
+      parts: [], // partitions (or the bare disk) that hold a filesystem
       partitions: 0,
       passedTo: null,
       smart: null,
     };
     partToDisk.set(disk.path, disk);
+    const note = (node) => {
+      const mounts = (node.mountpoints || []).filter(Boolean);
+      if (node.fstype) {
+        disk.fstypes.push(node.fstype);
+        disk.parts.push({ path: node.path || `/dev/${node.name}`, fstype: node.fstype, uuid: node.uuid || null, label: node.label || null, size: num(node.size), mounted: mounts });
+      }
+      disk.mounted.push(...mounts);
+    };
+    note(dev);
     walk(dev.children || [], (child) => {
       partToDisk.set(child.path || `/dev/${child.name}`, disk);
-      disk.partitions++;
-      if (child.fstype) disk.fstypes.push(child.fstype);
-      for (const m of child.mountpoints || []) if (m) disk.mounted.push(m);
+      if (child.type === "part") disk.partitions++;
+      else disk.holders.push(child.type);
+      note(child);
     });
-    for (const m of dev.mountpoints || []) if (m) disk.mounted.push(m);
-    if (dev.fstype) disk.fstypes.push(dev.fstype);
     disks.push(disk);
   }
 
@@ -48,6 +62,29 @@ export async function loadDisks() {
 
   return { disks, partToDisk };
 }
+
+// What a drive outside every imported pool holds. Exactly one of three answers:
+// "use"   something is using it right now (a VM, a mount, LVM/RAID/encryption on top),
+// "data"  it has partitions or a filesystem but nothing is using it,
+// "empty" nothing on it at all.
+export function diskUse(disk) {
+  if (disk.file) return { state: "empty" };
+  if (disk.passedTo) return { state: "use", by: `VM ${disk.passedTo.id} ${disk.passedTo.name}` };
+  const backup = disk.mounted.find((m) => m.startsWith(USB_MOUNT_ROOT));
+  if (backup) return { state: "use", by: "Backup drive" };
+  if (disk.mounted.length) return { state: "use", by: disk.mounted[0] === "[SWAP]" ? "Swap" : `Mounted at ${disk.mounted[0]}` };
+  if (disk.holders.length) {
+    const t = disk.holders[0];
+    return { state: "use", by: t === "lvm" ? "LVM" : t === "crypt" ? "Encrypted volume" : /^raid/.test(t) ? "RAID" : t };
+  }
+  if (disk.fstypes.length || disk.partitions) {
+    const kinds = [...new Set(disk.fstypes)].map((f) => (f === "zfs_member" ? "ZFS" : f === "LVM2_member" ? "LVM" : f === "linux_raid_member" ? "RAID" : f));
+    return { state: "data", by: kinds.join(", ") || "Partitions" };
+  }
+  return { state: "empty" };
+}
+
+export const USB_MOUNT_ROOT = "/mnt/zfs-dashboard-usb/";
 
 function walk(list, fn) {
   for (const item of list) { fn(item); walk(item.children || [], fn); }

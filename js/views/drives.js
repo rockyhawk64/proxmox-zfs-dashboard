@@ -1,14 +1,17 @@
-// Drives: the selected pool's layout, the boot pool (always), drives not in any pool, and drive details.
+// Drives: the selected pool's layout, the boot pool (always), drives not in any pool,
+// drive details, and adding or replacing a drive.
 
-import { h, bytesSI, years, num, titleState, stateClass, bar, shortModel } from "../util.js";
+import { h, bytesSI, years, num, titleState, stateClass, bar, shortModel, info } from "../util.js";
 import { poolLayout, driveStatus, capacityLabel } from "./common.js";
 import { poolDrives } from "../data/index.js";
+import { attachDrive, replaceDrive } from "../data/zfs.js";
 
 export function renderDrives(model, ctx) {
   const pools = [ctx.pool, model.bootPool].filter(Boolean);
   const drives = pools.flatMap(poolDrives);
   const selected = drives.find((d) => d.id === ctx.state.drive)
-    || drives.find((d) => driveStatus(d).cls !== "ok")
+    || drives.find((d) => d.pool === (ctx.pool && ctx.pool.name) && driveStatus(d).cls !== "ok")
+    || drives.find((d) => d.pool === (ctx.pool && ctx.pool.name))
     || drives[0];
   const selectedPool = selected ? pools.find((p) => p.name === selected.pool) : null;
 
@@ -18,7 +21,7 @@ export function renderDrives(model, ctx) {
       h("section", { class: "card col-main", style: { gap: "0" } },
         pools.length ? pools.map((p) => poolSection(p, selected, ctx)) : h("div", { class: "empty", text: "No pools found." }),
         freeDrives(model)),
-      selected ? detail(selected, selectedPool) : null),
+      selected ? h("div", { class: "col-side" }, detail(selected, selectedPool), changes(selected, selectedPool, model, ctx)) : null),
   ];
 }
 
@@ -26,9 +29,11 @@ function scanBanner(p) {
   const what = p.scan.kind === "resilver" ? "Copying data" : "Scrubbing";
   return h("section", { class: "card", style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px", background: "#121A28", borderColor: "#2B4470", padding: "16px 20px" } },
     h("div", { style: { flex: "1 1 420px", display: "flex", flexDirection: "column", gap: "8px" } },
-      h("div", {}, h("b", { text: `${what} in ${p.name}` }), p.scan.percent !== null ? ` · ${Math.floor(p.scan.percent)}%` : ""),
+      h("div", { style: { display: "flex", justifyContent: "space-between" } },
+        h("b", { text: `${what} in ${p.name}` }),
+        p.scan.percent !== null ? h("span", { text: `${Math.floor(p.scan.percent)}%` }) : null),
       p.scan.percent !== null ? bar(p.scan.percent) : null),
-    h("span", { class: "muted small", text: "Runs on the server · safe to close this tab" }));
+    h("span", { class: "muted small", text: "Runs on the server, so this tab can be closed" }));
 }
 
 function poolSection(pool, selected, ctx) {
@@ -36,11 +41,13 @@ function poolSection(pool, selected, ctx) {
   return h("div", { class: "pool-section" },
     h("div", { class: "pool-head" },
       h("div", {},
-        h("h2", {}, pool.boot ? "Boot pool · " : "Pool · ", h("span", { class: "mono", text: pool.name })),
-        h("div", { class: "muted small", style: { marginTop: "3px" }, text: pool.boot ? "Where Proxmox itself runs · view only" : `${pool.groups.length} group${pool.groups.length === 1 ? "" : "s"} · ${poolDrives(pool).length} drives` })),
+        h("h2", {}, pool.boot ? "Boot pool " : "Pool ", h("span", { class: "mono", text: pool.name })),
+        h("div", { class: "muted small", style: { marginTop: "3px" }, text: pool.boot ? "Where Proxmox runs. View only." : `${pool.groups.length} group${pool.groups.length === 1 ? "" : "s"}, ${poolDrives(pool).length} drives` })),
       h("span", { class: `pill ${cls === "idle" ? "neutral" : cls}`, text: titleState(pool.state) })),
     poolLayout(pool, selected && selected.id, (d) => ctx.set({ drive: d.id })));
 }
+
+const USE_PILL = { use: ["neutral", "In use"], data: ["warn", "Has data"], empty: ["ok", "Empty"] };
 
 function freeDrives(model) {
   const free = model.freeDisks || [];
@@ -48,25 +55,19 @@ function freeDrives(model) {
   return h("div", { class: "pool-section" },
     h("div", { class: "pool-head" }, h("h2", { text: "Not in a pool" })),
     h("div", { class: "freelist" }, free.map((disk) => {
-      const s = disk.smart;
-      const name = shortModel(s, disk.model || disk.name);
-      const facts = [disk.tran ? disk.tran.toUpperCase() : null, s && s.passed === false ? "SMART failed" : s && s.available ? "SMART passed" : null,
-        contents(disk)].filter(Boolean).join(" · ");
+      const [cls, label] = USE_PILL[disk.use.state];
       return h("div", { class: "freeitem" },
         h("div", { class: "freeitem-left" },
-          h("span", { class: `led ${disk.passedTo ? "info" : "idle"}` }),
           h("div", {},
-            h("div", {}, h("b", { text: `${name} ${bytesSI(disk.size)}` }), h("span", { class: "mono muted small", text: `  ${disk.name}` })),
-            h("div", { class: "muted small", text: facts }))));
+            h("div", {}, h("b", { text: `${disk.file ? disk.name : shortModel(disk.smart, disk.model || disk.name)} ${bytesSI(disk.size)}` }),
+              disk.file ? null : h("span", { class: "mono muted small", text: `  ${disk.name}` })),
+            disk.use.by ? h("div", { class: "muted small", text: disk.use.by }) : null)),
+        h("div", { class: "tags" },
+          disk.tran === "usb" ? h("span", { class: "pill neutral", text: "USB" }) : null,
+          disk.file ? h("span", { class: "pill neutral", text: "Test file" }) : null,
+          disk.smart && disk.smart.passed === false ? h("span", { class: "pill bad", text: "SMART failed" }) : null,
+          h("span", { class: `pill ${cls}`, text: label })));
     })));
-}
-
-function contents(disk) {
-  if (disk.passedTo) return `Passed through to VM ${disk.passedTo.id} · ${disk.passedTo.name}`;
-  if (disk.fstypes.includes("zfs_member")) return "Holds a ZFS pool that isn't imported here";
-  if (disk.mounted.length) return `Mounted at ${disk.mounted[0]}`;
-  if (disk.fstypes.length) return `Has ${[...new Set(disk.fstypes)].join(", ")}`;
-  return disk.partitions ? "Has partitions" : "Empty";
 }
 
 function detail(d, pool) {
@@ -76,10 +77,12 @@ function detail(d, pool) {
   const add = (label, value, cls) => { if (value !== null && value !== undefined && value !== "") facts.push(h("div", { class: "fact" }, h("span", { text: label }), h("span", { class: cls || "", text: value }))); };
 
   add("ZFS state", titleState(d.state), stateClass(d.state) === "ok" ? "" : stateClass(d.state));
-  add("ZFS errors (read / write / checksum)", `${fmt(d.read)} / ${fmt(d.write)} / ${fmt(d.cksum)}`, d.read + d.write + d.cksum > 0 ? "warn" : "");
+  add("Read errors", fmt(d.read), d.read > 0 ? "warn" : "");
+  add("Write errors", fmt(d.write), d.write > 0 ? "warn" : "");
+  add("Checksum errors", fmt(d.cksum), d.cksum > 0 ? "warn" : "");
   if (s && s.available) {
     add("SMART overall", s.passed === false ? "Failed" : "Passed", s.passed === false ? "bad" : "");
-    if (Number.isFinite(s.hours)) add("Powered on", `${years(s.hours)} · ${Math.round(s.hours).toLocaleString()} h`);
+    if (Number.isFinite(s.hours)) add("Powered on", `${years(s.hours)} (${Math.round(s.hours).toLocaleString()} h)`);
     if (Number.isFinite(s.temp)) add("Temperature", `${Math.round(s.temp)} °C`);
     if (Number.isFinite(s.reallocated)) add("Reallocated sectors", String(s.reallocated), s.reallocated > 0 ? "warn" : "");
     if (Number.isFinite(s.pending)) add("Pending sectors", String(s.pending), s.pending > 0 ? "warn" : "");
@@ -89,19 +92,77 @@ function detail(d, pool) {
     if (Number.isFinite(s.criticalWarning) && s.criticalWarning > 0) add("Critical warning", `0x${s.criticalWarning.toString(16)}`, "bad");
     if (Number.isFinite(s.unsafeShutdowns)) add("Unsafe shutdowns", s.unsafeShutdowns.toLocaleString());
     if (Number.isFinite(s.cycles)) add("Power cycles", s.cycles.toLocaleString());
-    if (s.lastTest) add("Last SMART test", `${s.lastTest.type || "Test"} · ${s.lastTest.passed === false ? "failed" : "passed"}${Number.isFinite(s.lastTest.hours) ? ` at ${Math.round(s.lastTest.hours).toLocaleString()} h` : ""}`, s.lastTest.passed === false ? "bad" : "");
-  } else {
+    if (s.lastTest) add("Last SMART test", `${s.lastTest.type || "Test"} ${s.lastTest.passed === false ? "failed" : "passed"}`, s.lastTest.passed === false ? "bad" : "");
+  } else if (!d.name.startsWith("/")) {
     add("SMART", "Not available", "muted");
   }
 
-  return h("aside", { class: "card col-side", style: { gap: "14px", padding: "22px" } },
+  return h("aside", { class: "card", style: { display: "flex", flexDirection: "column", gap: "14px", padding: "22px" } },
     h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" } },
       h("div", {},
         h("h2", { style: { fontSize: "19px" }, text: [d.display, capacityLabel(d)].filter(Boolean).join(" ") }),
-        h("div", { class: "mono muted small", style: { marginTop: "4px", overflowWrap: "anywhere" }, text: [d.smart && d.smart.model, d.serial, d.kernelName].filter(Boolean).join(" · ") })),
+        d.serial ? h("div", { class: "mono muted small", style: { marginTop: "4px" }, text: d.serial }) : null,
+        d.kernelName ? h("div", { class: "mono muted small", text: `/dev/${d.kernelName}` }) : null),
       h("span", { class: `pill ${st.cls === "idle" ? "neutral" : st.cls}`, text: st.label })),
     h("div", { class: "facts" }, facts),
     h("div", { class: "mono muted small", style: { overflowWrap: "anywhere" }, text: d.name }));
+}
+
+// Add a drive to this drive's mirror, or swap this drive for another one.
+function changes(d, pool, model, ctx) {
+  if (!pool || pool.boot) return null;
+  const group = pool.groups.find((g) => g.disks.includes(d));
+  if (!group) return null;
+  const busy = pool.scan && pool.scan.running && pool.scan.kind === "resilver";
+  const caps = group.disks.map((x) => num(x.capacity)).filter(Number.isFinite);
+  const need = caps.length ? Math.min(...caps) : 0;
+  const options = (model.freeDisks || []).map((disk) => {
+    let why = null;
+    if (disk.use.state === "use") why = "in use";
+    else if (disk.use.state === "data") why = "has data";
+    else if (need && disk.size < need) why = "too small";
+    const name = disk.file ? disk.name : `${shortModel(disk.smart, disk.model || disk.name)} ${bytesSI(disk.size)} (${disk.name})`;
+    return { disk, why, label: why ? `${name}, ${why}` : name };
+  });
+  const usable = options.filter((o) => !o.why);
+
+  const picker = () => h("select", { class: "sel", "aria-label": "Drive to use", disabled: !usable.length || busy },
+    options.length ? options.map((o) => h("option", { value: o.disk.path, text: o.label, disabled: Boolean(o.why) })) : h("option", { text: "No spare drives" }));
+  const pick = (sel) => usable.find((o) => o.disk.path === sel.value);
+
+  const blocks = [];
+  const canGrow = group.kind === "mirror" || group.kind === "single";
+  if (canGrow) {
+    const sel = picker();
+    blocks.push(h("div", { class: "line", style: { flexWrap: "wrap" } },
+      h("div", {}, group.kind === "single" ? "Mirror this drive" : `Add a drive to ${group.label}`,
+        h("div", { class: "sub", text: "Copies everything onto it. The pool stays usable meanwhile." })),
+      h("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, sel,
+        h("button", { class: "btn sm primary", type: "button", text: "Add", disabled: !usable.length || busy,
+          onclick: () => { const o = pick(sel); if (o) ctx.act(`Adding ${o.disk.name} to ${pool.name}`, async () => { await attachDrive(pool.name, d, o.disk); return "Drive added. Copying has started."; }); } }))));
+  }
+  const rsel = picker();
+  blocks.push(h("div", { class: "line", style: { flexWrap: "wrap" } },
+    h("div", {}, "Replace this drive", h("div", { class: "sub", text: "Copies onto the new drive, then takes this one out" })),
+    h("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, rsel,
+      h("button", { class: "btn sm", type: "button", text: "Replace", disabled: !usable.length || busy,
+        onclick: () => { const o = pick(rsel); if (o) ctx.act(`Replacing ${d.display} in ${pool.name}`, async () => { await replaceDrive(pool.name, d, o.disk); return "Replacement started. Copying has begun."; }); } }))));
+
+  const hasData = options.filter((o) => o.why === "has data" && !o.disk.file);
+  if (group.kind === "mirror" && group.disks.length > 1) {
+    blocks.push(h("div", { class: "line" }, h("span", { class: "muted", text: `Take this drive out of ${group.label}` }),
+      info("This isn't done from here. Run it in the Proxmox Shell once the other drives in the mirror show Healthy:", `zpool detach ${pool.name} ${d.guid || d.name}`)));
+  }
+  if (hasData.length) {
+    blocks.push(h("div", { class: "line" }, h("span", { class: "muted", text: "Wipe a drive that has data" }),
+      info("Drives with data on them can't be picked. Wiping erases the drive, so check it's the right one before running its line:",
+        hasData.map((o) => `wipefs -a ${o.disk.path}   # ${shortModel(o.disk.smart, o.disk.model || o.disk.name)} ${bytesSI(o.disk.size)}, ${o.disk.use.by}`).join("\n"))));
+  }
+
+  return h("section", { class: "card", style: { padding: "22px" } },
+    h("div", { class: "card-head" }, h("h2", { text: "Change drives" })),
+    busy ? h("div", { class: "muted small", style: { marginBottom: "6px" }, text: "Wait for copying to finish before changing drives again." }) : null,
+    blocks);
 }
 
 function fmt(n) {

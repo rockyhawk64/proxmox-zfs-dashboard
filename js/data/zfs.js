@@ -86,6 +86,7 @@ function leaves(vdev, parentType = null) {
 function leaf(v, parentType = null) {
   return {
     name: v.name,
+    guid: v.guid ? String(v.guid) : null,
     path: v.path || (String(v.name || "").startsWith("/") ? v.name : `/dev/disk/by-id/${v.name}`),
     state: v.state || "UNKNOWN",
     read: num(v.read_errors),
@@ -161,6 +162,8 @@ export async function loadDatasets() {
       casesensitivity: p("casesensitivity"),
       acltype: p("acltype"),
       snapshots: snapCounts[name] || 0,
+      // Properties set on this dataset itself (the rest are inherited from its parent or defaults).
+      local: new Set(Object.entries(props).filter(([, v]) => v && v.source && String(v.source.type || "").toUpperCase() === "LOCAL").map(([k]) => k)),
     });
   }
   datasets.sort((a, b) => a.name.localeCompare(b.name));
@@ -172,4 +175,40 @@ export async function loadBootPool() {
   const src = (await logged("findmnt /", run(["findmnt", "-n", "-o", "SOURCE,FSTYPE", "/"]))).trim();
   const [source, fstype] = src.split(/\s+/);
   return fstype === "zfs" && source ? source.split("/")[0] : null;
+}
+
+// ---------- Drive changes ----------
+// Adding a drive to a mirror and replacing a drive both start a resilver (shown as "Copying").
+// Removing a drive from a mirror is never run from here; the Drives page shows the command.
+
+function vdevRef(leaf) {
+  return leaf.guid || leaf.name;
+}
+
+function devPath(disk) {
+  return disk.byId || disk.path;
+}
+
+export function attachDrive(poolName, leaf, disk) {
+  return run(["zpool", "attach", poolName, vdevRef(leaf), devPath(disk)]);
+}
+
+export function replaceDrive(poolName, leaf, disk) {
+  return run(["zpool", "replace", poolName, vdevRef(leaf), devPath(disk)]);
+}
+
+// ---------- Dataset changes ----------
+
+export function createDataset(name, props) {
+  const args = ["zfs", "create"];
+  for (const [k, v] of Object.entries(props)) if (v !== null && v !== undefined && v !== "") args.push("-o", `${k}=${v}`);
+  return run([...args, name]);
+}
+
+export function setProp(dataset, key, value) {
+  return run(["zfs", "set", `${key}=${value}`, dataset]);
+}
+
+export function inheritProp(dataset, key) {
+  return run(["zfs", "inherit", key, dataset]);
 }

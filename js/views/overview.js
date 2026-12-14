@@ -1,13 +1,13 @@
 // Overview: read-only summary of every pool, drive and dataset.
 
-import { h, bytesIEC, bytesSI, pct, bar, titleState, stateClass } from "../util.js";
+import { h, bytesIEC, bytesSI, pct, bar, titleState, stateClass, linkButton } from "../util.js";
 import { driveChip, driveStatus, healthSummary, agoText, shortDate } from "./common.js";
 import { poolDrives } from "../data/index.js";
 
 export function renderOverview(model, ctx) {
   const { pools, dataPools, datasets } = model;
   return [
-    banner(pools),
+    banner(pools, ctx),
     stats(model),
     h("section", { class: "row" },
       h("div", { class: "col-main" },
@@ -18,7 +18,7 @@ export function renderOverview(model, ctx) {
   ];
 }
 
-function banner(pools) {
+function banner(pools, ctx) {
   if (!pools.length) {
     return h("section", { class: "card banner warn" },
       h("div", { class: "banner-icon", text: "!" }),
@@ -41,6 +41,24 @@ function banner(pools) {
     parts.push(`${p.name} ${what}${p.scan.percent !== null ? ` ${Math.floor(p.scan.percent)}%` : ""}`);
   }
 
+  // Pools can be online while a drive in them has errors or a failed self-test.
+  const troubled = pools.flatMap((p) => poolDrives(p).map((d) => ({ d, p, st: driveStatus(d, p) })))
+    .filter((x) => ["warn", "bad"].includes(x.st.cls));
+  if (!unhealthy.length && troubled.length) {
+    const lines = troubled.map(({ d, p, st }) => {
+      const errs = [["read", d.read], ["write", d.write], ["checksum", d.cksum]].filter(([, n]) => n > 0);
+      const what = st.label === "Errors"
+        ? `${errs.map(([k, n]) => `${n.toLocaleString()} ${k}`).join(", ")} error${errs.reduce((a, [, n]) => a + n, 0) === 1 ? "" : "s"}`
+        : st.label.toLowerCase();
+      return `${d.display}${d.kernelName ? ` (${d.kernelName})` : ""} in ${p.name}: ${what}`;
+    });
+    return h("section", { class: `card banner ${troubled.some((x) => x.st.cls === "bad") ? "bad" : "warn"}` },
+      h("div", { class: "banner-icon", text: "!" }),
+      h("div", { class: "banner-text" },
+        h("h2", { text: troubled.length === 1 ? "1 drive needs attention" : `${troubled.length} drives need attention` }),
+        lines.concat(parts).map((t) => h("p", { text: t })),
+        h("p", {}, linkButton("Open Drives", () => ctx.go("drives", { pool: troubled[0].p.boot ? null : troubled[0].p.name, drive: troubled[0].d.id })))));
+  }
   if (!unhealthy.length) {
     return h("section", { class: "card banner ok" },
       h("div", { class: "banner-icon", text: "✓" }),
@@ -74,8 +92,8 @@ function stats(model) {
       h("div", { class: "muted small", style: { marginTop: "8px" }, text: `${bytesIEC(size - alloc)} free` }))
       : h("div", { class: "card" },
         h("div", { class: "stat-label", text: "Space used" }),
-        h("div", { class: "stat-value", text: "—" }),
-        h("div", { class: "muted small", text: "No data pool imported" })),
+        h("div", { class: "stat-value", text: "No data pool" }),
+        h("div", { class: "muted small", text: "Import or create one to store files" })),
     h("div", { class: "card" },
       h("div", { class: "stat-label", text: "Drives" }),
       h("div", { class: "stat-value", text: notOk ? `${okDrives} of ${drives.length} OK` : `${drives.length} healthy` }),

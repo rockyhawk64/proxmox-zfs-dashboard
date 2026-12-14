@@ -2,7 +2,7 @@
 // drive details, and adding or replacing a drive.
 
 import { h, bytesSI, bytesIEC, powerOn, num, titleState, stateClass, bar, shortModel, info, icon, linkButton, modal, field, copyButton } from "../util.js";
-import { poolLayout, driveStatus, capacityLabel, agoText } from "./common.js";
+import { poolLayout, driveStatus, capacityLabel, agoText, shortDate } from "./common.js";
 import { poolDrives } from "../data/index.js";
 import { attachDrive, clearErrors } from "../data/zfs.js";
 
@@ -60,7 +60,7 @@ function poolSection(pool, selected, ctx) {
     h("div", { class: "pool-head" },
       h("div", {},
         h("h2", {}, pool.boot ? "Boot pool " : "Pool ", h("span", { class: "mono", text: pool.name })),
-        h("div", { class: "muted small", style: { marginTop: "3px" }, text: pool.boot ? "Where Proxmox runs. View only." : `${pool.groups.length} group${pool.groups.length === 1 ? "" : "s"}, ${poolDrives(pool).length} drives` })),
+        h("div", { class: "muted small", style: { marginTop: "3px" }, text: pool.boot ? "Where Proxmox runs" : `${pool.groups.length} group${pool.groups.length === 1 ? "" : "s"}, ${poolDrives(pool).length} drives` })),
       h("span", { class: `pill ${cls === "idle" ? "neutral" : cls}`, text: titleState(pool.state) })),
     poolLayout(pool, selected && selected.id, (d) => ctx.set({ drive: d.id })));
 }
@@ -129,14 +129,26 @@ function detail(d, pool, ctx) {
         d.kernelName ? h("div", { class: "mono muted small", text: `/dev/${d.kernelName}` }) : null),
       h("span", { class: `pill ${st.cls === "idle" ? "neutral" : st.cls}`, text: st.label })),
     h("div", { class: "facts" }, facts),
-    d.read + d.write + d.cksum > 0 && !pool.boot ? h("div", {}, linkButton("Reset error counts", () => clearDialog(d, pool, ctx))) : null,
+    d.read + d.write + d.cksum > 0 ? errorNote(d, pool, ctx) : null,
     h("div", { class: "mono muted small", style: { overflowWrap: "anywhere" }, text: d.name }));
+}
+
+// ZFS keeps error counts until they are reset or the pool is imported again; a clean scrub
+// since then means the data was checked and nothing needed repairing.
+function errorNote(d, pool, ctx) {
+  const sc = pool.lastScrub;
+  const clean = sc && !sc.running && sc.date && sc.errors === 0 && sc.repaired === 0;
+  return h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+    h("div", { class: "muted small", text: clean
+      ? `The scrub on ${shortDate(sc.date)} found nothing to repair. ZFS keeps these counts until they are reset.`
+      : "ZFS keeps these counts until they are reset. Run a scrub first to check the data." }),
+    h("div", {}, linkButton("Reset error counts", () => clearDialog(d, pool, ctx))));
 }
 
 function clearDialog(d, pool, ctx) {
   modal({
     title: "Reset error counts?",
-    intro: `Sets ${d.display}'s read, write and checksum errors back to 0. Do this after fixing the cause, such as a loose cable, then run a scrub to check. If errors come back, the drive is likely failing.`,
+    intro: `Sets ${d.display}'s read, write and checksum errors back to 0. Only the counts change. If errors come back, check the cable or slot, and if they keep coming back the drive is likely failing.`,
     confirmLabel: "Reset",
     onConfirm: () => { ctx.act(`Resetting errors on ${d.display}`, async () => { await clearErrors(pool.name, d); return "Error counts reset"; }, ["pools"]); return null; },
   });

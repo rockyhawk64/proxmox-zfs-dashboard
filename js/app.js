@@ -75,6 +75,7 @@ const ctx = {
     save();
     render();
     window.scrollTo(0, 0);
+    if (autoTab() && stale()) refresh();
   },
 };
 
@@ -192,19 +193,29 @@ function pageFor(id) {
   }
 }
 
+// Full data older than this is reloaded on its own.
+const stale = () => model && !loading && Date.now() - model.loadedAt.getTime() >= REFRESH_MS;
+// Settings is left alone because its cache slider holds an unsaved value; every other page keeps
+// unsaved choices outside the page, so a redraw doesn't lose them.
+const autoTab = () => state.tab !== "settings";
+function quiet() {
+  const el = document.activeElement;
+  const typing = el && root.contains(el) && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["checkbox", "radio", "range"].includes(el.type)));
+  return !document.hidden && !busy && !loading && !typing && !document.querySelector(".overlay");
+}
+
 cockpit.transport.wait(() => {
   refresh();
-  // Auto-refresh only on read-only pages, so it never wipes something you are editing.
-  // Backups also refresh while a backup is running, to follow its progress.
   // Every 5 seconds: running USB jobs update their progress; scrubs and copies every 15 seconds;
-  // Overview and Drives fully every minute.
+  // everything else once it is a minute old.
   let ticks = 0;
   setInterval(() => {
     ticks++;
-    const typing = document.activeElement && root.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
-    if (document.hidden || busy || loading || typing || document.querySelector(".overlay")) return;
+    if (!quiet()) return;
     if (state.tab === "backups" && backupsRunning(model)) refresh(["usb", "pveBackups"]);
-    else if (ticks % 12 === 0 && ["overview", "drives"].includes(state.tab)) refresh();
-    else if (ticks % 3 === 0 && ["overview", "drives"].includes(state.tab) && model && model.pools.some((p) => p.scan && p.scan.running)) refresh(["pools"]);
+    else if (autoTab() && stale()) refresh();
+    else if (ticks % 3 === 0 && model && model.pools.some((p) => p.scan && p.scan.running)) refresh(["pools"]);
   }, 5000);
+  // Coming back to the browser tab after a while shows current data straight away.
+  document.addEventListener("visibilitychange", () => { if (autoTab() && stale() && quiet()) refresh(); });
 });

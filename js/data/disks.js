@@ -143,20 +143,34 @@ function smartFacts(s) {
     unsafeShutdowns: num(nv.unsafe_shutdowns),
     criticalWarning: num(nv.critical_warning),
     nvme: Object.keys(nv).length > 0,
-    lastTest: lastSelfTest(s),
+    tests: selfTests(s, first(s.power_on_time && s.power_on_time.hours, nv.power_on_hours)),
   };
 }
 
-function lastSelfTest(s) {
+// The drive's own self-test log. Times are in power-on hours, so "how long ago" is
+// the drive's current power-on hours minus the hours when the test ran.
+function selfTests(s, hoursNow) {
+  const out = { short: null, long: null, running: null };
+  const add = (kind, passed, atHours, status) => {
+    if (!kind || out[kind]) return; // newest entry first
+    const ago = Number.isFinite(hoursNow) && Number.isFinite(atHours) ? Math.max(0, hoursNow - atHours) : null;
+    out[kind] = { passed, hoursAgo: ago, status };
+  };
+  const kindOf = (text) => (/short/i.test(text) ? "short" : /extended|long/i.test(text) ? "long" : null);
   const ata = s.ata_smart_self_test_log && s.ata_smart_self_test_log.standard && s.ata_smart_self_test_log.standard.table;
-  if (Array.isArray(ata) && ata.length) {
-    const t = ata[0];
-    return { type: t.type && t.type.string, passed: t.status ? t.status.passed !== false : null, hours: num(t.lifetime_hours) };
+  for (const t of Array.isArray(ata) ? ata : []) {
+    const st = t.status || {};
+    if (st.value >= 240 && st.value <= 249) continue; // the in-progress entry
+    add(kindOf(t.type && t.type.string), st.passed !== false, num(t.lifetime_hours), st.string || "");
   }
-  const nvme = s.nvme_self_test_log && s.nvme_self_test_log.table;
-  if (Array.isArray(nvme) && nvme.length) {
-    const t = nvme[0];
-    return { type: t.self_test_code && t.self_test_code.string, passed: t.self_test_result ? t.self_test_result.value === 0 : null, hours: num(t.power_on_hours) };
+  const nv = s.nvme_self_test_log && s.nvme_self_test_log.table;
+  for (const t of Array.isArray(nv) ? nv : []) {
+    const r = t.self_test_result || {};
+    add(kindOf(t.self_test_code && t.self_test_code.string), r.value === 0, num(t.power_on_hours), r.string || "");
   }
-  return null;
+  const ataNow = s.ata_smart_data && s.ata_smart_data.self_test && s.ata_smart_data.self_test.status;
+  if (ataNow && ataNow.value >= 241 && ataNow.value <= 249) out.running = { remaining: (ataNow.value - 240) * 10 };
+  const nvNow = s.nvme_self_test_log && s.nvme_self_test_log.current_self_test_operation;
+  if (nvNow && nvNow.value) out.running = { remaining: 100 - (num(s.nvme_self_test_log.current_self_test_completion_percent) || 0) };
+  return out;
 }

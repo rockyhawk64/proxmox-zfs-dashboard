@@ -40,6 +40,13 @@ export async function loadPools() {
       groups,
     });
   }
+  // ZFS only remembers the most recent scan, so after a resilver the last scrub comes from the pool's history.
+  await Promise.all(pools.map(async (p) => {
+    if (p.scan && p.scan.kind === "scrub") { p.lastScrub = { date: p.scan.end || p.scan.start, errors: p.scan.errors, running: p.scan.running }; return; }
+    const line = await logged(`scrub history ${p.name}`, run(["sh", "-c", 'zpool history "$1" 2>/dev/null | grep " zpool scrub " | grep -v -e " -s" -e " -p" | tail -n 1; true', "sh", p.name])).catch(() => "");
+    const m = String(line).match(/^(\d{4})-(\d{2})-(\d{2})\.(\d{2}):(\d{2}):(\d{2})/);
+    p.lastScrub = m ? { date: new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]), errors: null, running: false } : null;
+  }));
   return pools;
 }
 

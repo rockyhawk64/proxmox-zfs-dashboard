@@ -14,6 +14,8 @@ export function driveStatus(d, pool) {
   if (state === "INUSE") return { cls: "info", label: "Spare, in use" };
   if (state === "ONLINE") {
     if (d.smart && d.smart.passed === false) return { cls: "bad", label: "SMART failed" };
+    const t = d.smart && d.smart.tests;
+    if (t && ((t.short && t.short.passed === false) || (t.long && t.long.passed === false))) return { cls: "warn", label: "Self-test failed" };
     if (d.read + d.write + d.cksum > 0) return { cls: "warn", label: "Errors" };
     return { cls: "ok", label: "Healthy" };
   }
@@ -90,4 +92,39 @@ export function poolLayout(pool, selectedId, onSelect) {
 
 export function placeholder(title, text) {
   return h("section", { class: "card placeholder" }, h("h2", { text: title }), h("p", { class: "muted", text }));
+}
+
+// "2 hours ago", "yesterday", "12 days ago" from an age in hours.
+export function agoText(hours) {
+  if (hours === null || hours === undefined || !Number.isFinite(hours)) return "";
+  if (hours < 1) return "within the last hour";
+  if (hours < 24) return `${Math.round(hours)} hour${Math.round(hours) === 1 ? "" : "s"} ago`;
+  const days = Math.round(hours / 24);
+  if (days === 1) return "yesterday";
+  if (days < 60) return `${days} days ago`;
+  return `${Math.round(days / 30)} months ago`;
+}
+
+export function shortDate(date) {
+  if (!date) return "";
+  const now = new Date();
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: date.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
+// One summary of scrubs and SMART self-tests, used by Overview and Settings.
+export function healthSummary(model) {
+  const disks = (model.disks || []).filter((d) => d.smart && (d.smart.available || d.smart.tests));
+  const latest = (kind) => {
+    const done = disks.map((d) => ({ d, t: d.smart.tests && d.smart.tests[kind] })).filter((x) => x.t);
+    if (!done.length) return null;
+    const hoursAgo = Math.min(...done.map((x) => (x.t.hoursAgo === null ? Infinity : x.t.hoursAgo)));
+    return { hoursAgo: Number.isFinite(hoursAgo) ? hoursAgo : null, tested: done.length, failed: done.filter((x) => x.t.passed === false).map((x) => x.d) };
+  };
+  const running = disks.filter((d) => d.smart.tests && d.smart.tests.running);
+  const pools = (model.pools || []).map((p) => ({ pool: p, scrub: p.lastScrub || null, scanning: p.scan && p.scan.running && p.scan.kind === "scrub" }));
+  const scrubErrors = pools.filter((x) => x.scrub && x.scrub.errors > 0);
+  const quick = latest("short");
+  const full = latest("long");
+  const problems = (quick ? quick.failed.length : 0) + (full ? full.failed.length : 0) + scrubErrors.length;
+  return { quick, full, running, pools, problems, drives: disks.length };
 }

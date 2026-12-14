@@ -1,7 +1,7 @@
 // Overview: read-only summary of every pool, drive and dataset.
 
 import { h, bytesIEC, bytesSI, pct, bar, titleState, stateClass } from "../util.js";
-import { driveChip, driveStatus } from "./common.js";
+import { driveChip, driveStatus, healthSummary, agoText, shortDate } from "./common.js";
 import { poolDrives } from "../data/index.js";
 
 export function renderOverview(model, ctx) {
@@ -63,7 +63,6 @@ function stats(model) {
   const alloc = dataPools.reduce((a, p) => a + (p.alloc || 0), 0);
   const drives = pools.flatMap(poolDrives);
   const okDrives = drives.filter((d) => driveStatus(d).cls === "ok").length;
-  const scrubbed = dataPools.map((p) => p.scan).filter((s) => s && s.kind === "scrub" && s.end).sort((a, b) => b.end - a.end)[0];
   const snaps = datasets.reduce((a, d) => a + d.snapshots, 0);
   const notOk = drives.length - okDrives;
 
@@ -81,14 +80,32 @@ function stats(model) {
       h("div", { class: "stat-label", text: "Drives" }),
       h("div", { class: "stat-value", text: notOk ? `${okDrives} of ${drives.length} OK` : `${drives.length} healthy` }),
       h("div", { class: notOk ? "small chip-sub warn" : "muted small", text: notOk ? `${notOk} need${notOk === 1 ? "s" : ""} attention` : avgTemp(drives) })),
-    h("div", { class: "card" },
-      h("div", { class: "stat-label", text: "Last scrub" }),
-      h("div", { class: "stat-value", text: scrubbed ? `${scrubbed.errors || 0} errors` : "—" }),
-      h("div", { class: "muted small", text: scrubbed ? scrubbed.end.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) : dataPools.length ? "No scrub recorded yet" : "No data pool imported" })),
+    healthCard(model),
     h("div", { class: "card" },
       h("div", { class: "stat-label", text: "Snapshots" }),
       h("div", { class: "stat-value", text: `${snaps} kept` }),
       h("div", { class: "muted small", text: `Across ${datasets.length} datasets` })));
+}
+
+// Scrub and self-test results in one place. Lines: when each last ran, and how it went.
+function healthCard(model) {
+  const hs = healthSummary(model);
+  const never = hs.pools.filter((x) => !x.scrub && !x.scanning).map((x) => x.pool.name);
+  const dates = hs.pools.filter((x) => x.scrub && x.scrub.date).map((x) => x.scrub.date);
+  const oldest = hs.pools.filter((x) => x.scrub && x.scrub.date).sort((a, b) => a.scrub.date - b.scrub.date)[0];
+  const scrubLine = hs.pools.some((x) => x.scanning) ? "Scrubbing now"
+    : never.length ? `Never on ${never.join(", ")}`
+      : hs.pools.length <= 2 ? hs.pools.map((x) => `${x.pool.name} ${shortDate(x.scrub.date)}`).join(", ")
+        : oldest ? `Oldest ${shortDate(oldest.scrub.date)} (${oldest.pool.name})` : "Not run";
+  const quickLine = hs.running.length ? `Running on ${hs.running.length} drive${hs.running.length === 1 ? "" : "s"}`
+    : hs.quick ? agoText(hs.quick.hoursAgo) || "Done" : "Not run";
+  const value = hs.problems ? "Problems found" : !hs.quick && !dates.length ? "Not run yet" : "No problems";
+  const row = (label, text) => h("div", { class: "health-line" }, h("span", { class: "muted", text: label }), h("span", { text }));
+  return h("div", { class: "card" },
+    h("div", { class: "stat-label", text: "Health checks" }),
+    h("div", { class: `stat-value ${hs.problems ? "warn-text" : ""}`.trim(), text: value }),
+    row("Scrub", scrubLine),
+    row("Quick test", quickLine));
 }
 
 function avgTemp(drives) {
@@ -152,8 +169,7 @@ function poolsCard(pools) {
 
 function scanText(p) {
   const s = p.scan;
-  if (!s) return "";
-  if (s.running) return `${s.kind === "resilver" ? "Copying" : "Scrubbing"}${s.percent !== null ? ` ${Math.floor(s.percent)}%` : ""}`;
-  if (s.end) return `Last ${s.kind} ${s.end.toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
-  return "";
+  if (!s) return p.lastScrub && p.lastScrub.date ? `Last scrub ${shortDate(p.lastScrub.date)}` : "Not scrubbed yet";
+  if (s.running) return `${s.kind === "resilver" ? "Copying onto a new drive" : "Scrubbing"}${s.percent !== null ? ` ${Math.floor(s.percent)}%` : ""}`;
+  return p.lastScrub && p.lastScrub.date ? `Last scrub ${shortDate(p.lastScrub.date)}` : "Not scrubbed yet";
 }

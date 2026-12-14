@@ -2,6 +2,7 @@
 // pool options, and raw diagnostics.
 
 import { h, bytesIEC, pct, bar, rawLog, info, modal, icon } from "../util.js";
+import { healthSummary, agoText, shortDate } from "./common.js";
 import { SCHEDULES, setSchedule, runNow, setArcMax, setAutoexpand, setDefaultCompression } from "../data/settings.js";
 
 const GiB = 2 ** 30;
@@ -95,8 +96,21 @@ function cache(model, ctx) {
 
 const drafts = {};
 
+// When each check last ran and how it went, straight from ZFS and each drive's own self-test log.
+function lastRun(kind, hs) {
+  if (kind === "scrub") {
+    return hs.pools.map((x) => `${x.pool.name} ${x.scanning ? "scrubbing now" : x.scrub && x.scrub.date ? `${shortDate(x.scrub.date)}${x.scrub.errors > 0 ? `, ${x.scrub.errors} errors` : ""}` : "never"}`).join(", ");
+  }
+  const t = kind === "smart-short" ? hs.quick : hs.full;
+  const runningKind = hs.running.length && kind === "smart-short";
+  if (runningKind) return `Running on ${hs.running.length} drive${hs.running.length === 1 ? "" : "s"}`;
+  if (!t) return "Not run yet";
+  return `${agoText(t.hoursAgo) || "Done"} on ${t.tested} drive${t.tested === 1 ? "" : "s"}, ${t.failed.length ? `${t.failed.length} failed` : "all passed"}`;
+}
+
 function health(model, ctx) {
   const host = model.host;
+  const hs = healthSummary(model);
   const rows = Object.entries(SCHEDULES).map(([kind, def]) => {
     const options = def.options.map((o) => (kind === "scrub" && o.id === "builtin" && host && !host.builtinScrub ? { ...o, label: "Off" } : o));
     const current = host ? host.schedules[kind] : options[0].id;
@@ -104,7 +118,10 @@ function health(model, ctx) {
     const select = h("select", { class: "sel", "aria-label": def.label, disabled: !host },
       options.map((o) => h("option", { value: o.id, text: o.label, selected: o.id === value })));
     select.addEventListener("change", () => { if (select.value === current) delete drafts[kind]; else drafts[kind] = select.value; ctx.render(); });
-    return h("div", { class: "line" }, h("div", {}, def.label, h("div", { class: "sub", text: def.sub })), select);
+    const last = lastRun(kind, hs);
+    const bad = /failed|errors/.test(last);
+    return h("div", { class: "line" }, h("div", {}, def.label, h("div", { class: "sub", text: def.sub }),
+      h("div", { class: `sub last-run ${bad ? "bad-text" : ""}`.trim() }, h("span", { class: "muted", text: "Last: " }), last)), select);
   });
   const changed = Object.keys(drafts).length > 0;
   const save = () => ctx.act("Saving health check schedules", async () => {

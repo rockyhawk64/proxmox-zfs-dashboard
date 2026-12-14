@@ -2,7 +2,7 @@
 // drive details, and adding or replacing a drive.
 
 import { h, bytesSI, bytesIEC, years, num, titleState, stateClass, bar, shortModel, info, icon, linkButton, modal, field, copyButton } from "../util.js";
-import { poolLayout, driveStatus, capacityLabel } from "./common.js";
+import { poolLayout, driveStatus, capacityLabel, agoText } from "./common.js";
 import { poolDrives } from "../data/index.js";
 import { attachDrive, clearErrors } from "../data/zfs.js";
 
@@ -110,7 +110,11 @@ function detail(d, pool, ctx) {
     if (Number.isFinite(s.criticalWarning) && s.criticalWarning > 0) add("Critical warning", `0x${s.criticalWarning.toString(16)}`, "bad");
     if (Number.isFinite(s.unsafeShutdowns)) add("Unsafe shutdowns", s.unsafeShutdowns.toLocaleString());
     if (Number.isFinite(s.cycles)) add("Power cycles", s.cycles.toLocaleString());
-    if (s.lastTest) add("Last SMART test", `${s.lastTest.type || "Test"} ${s.lastTest.passed === false ? "failed" : "passed"}`, s.lastTest.passed === false ? "bad" : "");
+    const t = s.tests || {};
+    const testText = (x) => (x ? `${x.passed === false ? "Failed" : "Passed"}${x.hoursAgo !== null ? `, ${agoText(x.hoursAgo)}` : ""}` : "Never");
+    if (t.running) add("Self-test", `Running, ${t.running.remaining}% left`);
+    add("Last quick test", testText(t.short), t.short && t.short.passed === false ? "bad" : t.short ? "" : "muted");
+    add("Last full test", testText(t.long), t.long && t.long.passed === false ? "bad" : t.long ? "" : "muted");
   } else if (s && s.standby) {
     add("SMART", "Asleep, not woken to check", "muted");
   } else if (!d.name.startsWith("/")) {

@@ -148,6 +148,14 @@ function editShares(samba, fn) {
   return writeConf(samba, serialiseIni(ini));
 }
 
+// Samba works out read or write access when a share is opened, so open connections keep their old access.
+// Closing them makes computers reconnect straight away (Windows and macOS do this by themselves).
+async function reconnect(samba, shareNames) {
+  for (const name of new Set(shareNames)) {
+    await run(["pct", "exec", String(samba.container.id), "--", "smbcontrol", "all", "close-share", name]).catch(() => {});
+  }
+}
+
 function section(ini, name) {
   const s = ini.sections.find((x) => x.name === name);
   if (!s) throw new Error(`Share ${name} not found in smb.conf`);
@@ -178,7 +186,8 @@ export function setAccessBatch(samba, changes, extraUsers = []) {
     byShare.get(c.share)[c.user] = c.level;
   }
   if (!byShare.size) return Promise.resolve();
-  return editShares(samba, (ini) => { for (const [name, access] of byShare) applyAccess(section(ini, name), access); });
+  return editShares(samba, (ini) => { for (const [name, access] of byShare) applyAccess(section(ini, name), access); })
+    .then(() => reconnect(samba, [...byShare.keys()]));
 }
 
 export const SHARE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$/;
@@ -226,8 +235,9 @@ export async function addShare(samba, pve, dataset, name, access) {
   return restart ? `Share ${name} added. Restart the Samba container to finish connecting the folder.` : `Share ${name} added`;
 }
 
-export function removeShare(samba, name) {
-  return editShares(samba, (ini) => { ini.sections = ini.sections.filter((s) => s.name !== name); });
+export async function removeShare(samba, name) {
+  await editShares(samba, (ini) => { ini.sections = ini.sections.filter((s) => s.name !== name); });
+  await reconnect(samba, [name]);
 }
 
 export function restartContainer(samba) {
@@ -251,6 +261,7 @@ export async function setPassword(samba, name, password) {
 
 // Removes the login and the person's entries on shares. Their files stay where they are.
 export async function removeUser(samba, name) {
+  const had = samba.shares.filter((s) => accessOf(s, name, samba) !== "none").map((s) => s.name);
   await editShares(samba, (ini) => {
     for (const s of ini.sections) {
       if (SKIP_SECTIONS.includes(s.name.toLowerCase())) continue;
@@ -263,6 +274,7 @@ export async function removeUser(samba, name) {
     }
   });
   await ctExec(samba, ["sh", "-c", `smbpasswd -x "$1" >/dev/null 2>&1; userdel "$1" 2>/dev/null; true`, "sh", name]);
+  await reconnect(samba, had);
 }
 
 // ---------- NFS, through ZFS's own sharenfs property ----------

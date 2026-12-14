@@ -38,7 +38,7 @@ export const SCHEDULES = {
 
 export async function loadHostSettings() {
   const kinds = Object.keys(SCHEDULES);
-  const script = kinds.map((k) => `systemctl is-enabled zfs-dashboard-${k}.timer 2>/dev/null || echo disabled`).join("; ")
+  const script = kinds.map((k) => `s=$(systemctl is-enabled zfs-dashboard-${k}.timer 2>/dev/null); echo "\${s:-disabled}"`).join("; ")
     + "; if grep -qs 'scrub' /etc/cron.d/zfsutils-linux; then echo builtin-cron; elif systemctl list-timers --all 2>/dev/null | grep -q 'zfs-scrub'; then echo builtin-timer; else echo builtin-none; fi";
   const [enabledText, arcParam, modprobe, ...timerFiles] = await Promise.all([
     logged("dashboard timers", runLoose(["sh", "-c", script])).catch(() => ""),

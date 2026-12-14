@@ -9,7 +9,9 @@ const EXTRA_CLASSES = [["logs", "Log"], ["l2cache", "Cache"], ["spares", "Spare"
 
 export async function loadPools() {
   const [status, list] = await Promise.all([
-    logged("zpool status -j --json-int", runJSON(["zpool", "status", "-j", "--json-int"])),
+    // GUIDs are 64-bit, too big for a JavaScript number, so they're quoted before parsing.
+    logged("zpool status -j --json-int", run(["zpool", "status", "-j", "--json-int"]))
+      .then((t) => JSON.parse(t.replace(/"(guid|pool_guid)":\s*(\d+)/g, '"$1": "$2"'))),
     logged("zpool list -j --json-int", runJSON(["zpool", "list", "-j", "--json-int", "-o", "name,size,allocated,free,capacity,health,autoexpand"])),
   ]);
 
@@ -183,8 +185,9 @@ export async function loadBootPool() {
 // Adding a drive to a mirror starts a resilver (shown as "Copying").
 // Removing a drive from a mirror is never run from here; the Drives page shows the command.
 
+// The name zpool status shows (by-id name or file path) is what zpool commands accept.
 function vdevRef(leaf) {
-  return leaf.guid || leaf.name;
+  return leaf.name;
 }
 
 function devPath(disk) {

@@ -140,7 +140,7 @@ function changes(d, pool, model, ctx) {
   });
   const usable = options.filter((o) => !o.why);
   const hasData = options.filter((o) => o.why === "has data" && !o.disk.file);
-  const ref = (x) => x.guid || x.name;
+  const ref = (x) => x.name;
   const lines = [];
 
   if (canMirror) {

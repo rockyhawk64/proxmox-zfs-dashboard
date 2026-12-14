@@ -126,6 +126,7 @@ function editPersonDialog(u, samba, ctx) {
   const grouped = sels.some(([s]) => s.usesGroups);
   modal({
     title: `Access for ${u.name}`,
+    intro: "Computers using a changed share reconnect automatically, so the new access applies straight away. Files open on that share may need saving again.",
     body: [accessRows(sels.map(([s, sel]) => [s.name, sel])),
       grouped ? h("div", { class: "field-hint", text: "Greyed-out shares use groups in smb.conf, so they're changed there." }) : null],
     onConfirm: () => {
@@ -279,6 +280,7 @@ function editShareDialog(s, samba, ctx) {
   const sels = samba.users.map((u) => [u.name, accessSelect(`Access for ${u.name}`, accessOf(s, u.name, samba))]);
   modal({
     title: `Who can open ${s.name}`,
+    intro: "Computers using this share reconnect automatically, so changes apply straight away. Files open on it may need saving again.",
     body: [sels.length ? accessRows(sels) : h("div", { class: "field-hint", text: "No one can sign in yet." })],
     onConfirm: () => {
       const changes = sels.filter(([u, sel]) => sel.value !== accessOf(s, u, samba)).map(([u, sel]) => ({ share: s.name, user: u, level: sel.value }));

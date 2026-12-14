@@ -349,3 +349,8 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(59
 
 .row-error { color: #FF8F86; font-size: 13px; font-weight: 600; }
 .t tbody tr.row-failed th, .t tbody tr.row-failed td { background: rgba(77, 36, 32, 0.25); }
+
+.toast > span { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
+.toast-close { flex-shrink: 0; width: 26px; height: 26px; margin: -3px -4px 0 0; display: inline-flex; align-items: center; justify-content: center; border: none; border-radius: 6px; background: transparent; color: inherit; opacity: 0.7; cursor: pointer; }
+.toast-close:hover { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+.toast-close:focus-visible { outline: none; box-shadow: 0 0 0 2px currentColor; }

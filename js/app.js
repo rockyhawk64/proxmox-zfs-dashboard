@@ -84,10 +84,11 @@ document.body.append(toastArea);
 function toast(level, text, ms = 5000) {
   const msg = h("span", { text });
   const el = h("div", { class: `toast ${level}`, role: "status" }, msg);
-  const close = () => el.remove();
-  el.append(iconButton("x", "Dismiss", close));
+  let timer = null;
+  const close = () => { clearTimeout(timer); el.remove(); };
+  el.append(h("button", { class: "toast-close", type: "button", "aria-label": "Dismiss", onclick: close }, icon("x", 14)));
   toastArea.append(el);
-  let timer = ms ? setTimeout(close, ms) : null;
+  timer = ms ? setTimeout(close, ms) : null;
   return {
     update(lvl, t, after = 5000) {
       el.className = `toast ${lvl}`;

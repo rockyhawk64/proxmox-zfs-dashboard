@@ -24,7 +24,7 @@ Repository: <https://github.com/rockyhawk64/proxmox-zfs-dashboard>
 - Cockpit: `apt install --no-install-recommends cockpit`
 - Automatic snapshots: `apt install sanoid`
 - NFS sharing: `apt install nfs-kernel-server`
-- SMB sharing: a container running Samba (steps below)
+- SMB sharing: a container running Samba
 - Logged into Cockpit as `root`
 
 ## Install
@@ -47,52 +47,33 @@ cd /opt/zfs-dashboard && git pull
 
 Then refresh the browser.
 
-## Samba container
+## How it finds things
 
-SMB sharing runs in its own small container, so the Proxmox host stays clean. The dashboard
-finds any running container that has `/etc/samba/smb.conf`.
+Nothing is configured in the dashboard itself. It reads each service's own state, so changes made
+elsewhere (the Proxmox web interface, the shell, other tools) show up too.
 
-```sh
-# 1. Get the Debian 13 template
-pveam update
-T=$(pveam available --section system | awk '/debian-13-standard/ {print $2}' | tail -n 1)
-pveam download local "$T"
-
-# 2. Create the container (next free ID, 512 MB RAM, 4 GB disk, starts at boot)
-ID=$(pvesh get /cluster/nextid)
-pct create "$ID" "local:vztmpl/$T" --hostname samba --unprivileged 1 \
-  --cores 1 --memory 512 --swap 0 --rootfs local-zfs:4 \
-  --net0 name=eth0,bridge=vmbr0,ip=dhcp --onboot 1 --features nesting=1
-pct start "$ID"
-sleep 5
-
-# 3. Install Samba and create the "nas" account that shares write files as
-pct exec "$ID" -- bash -c '
-apt update && apt install -y samba
-groupadd -g 1000 nas && useradd -u 1000 -g nas -M -s /usr/sbin/nologin nas
-cat > /etc/samba/smb.conf <<EOF
-[global]
-   workgroup = WORKGROUP
-   server string = Samba
-   security = user
-   map to guest = never
-   load printers = no
-   printing = bsd
-   printcap name = /dev/null
-   disable spoolss = yes
-EOF
-systemctl restart smbd'
-echo "Samba container is $ID"
-```
-
-Then in the dashboard, **People & sharing**: add people, share a dataset, and set who can open it.
-
-How files are owned: every share writes files as `nas`. Inside an unprivileged container that's
-uid 1000, which the host sees as **101000**. A folder that belongs to someone else shows
-**Can't write**, and its (i) has the `chown` command to hand it over. New datasets shared from the
-dashboard are handed over automatically while they're still empty.
-
-Give the container a fixed address (a DHCP reservation in your router) so `\\address\share` keeps working.
+- **ZFS**: every imported pool from `zpool status` and `zfs list`. The pool that holds `/` is shown
+  as the boot pool and is view only. Every other pool appears in the pool selector.
+- **Drives**: `lsblk` and `smartctl`. Pool drives are matched through their `/dev/disk/by-id` names.
+  Drives outside a pool are In use (passed to a VM, mounted, or under LVM, RAID or encryption),
+  Has data (partitions or a filesystem), or Empty.
+- **Proxmox**: containers, VMs, bind mounts, passed-through drives, storage and backup jobs through `pvesh`.
+- **Samba**: install Samba in a container (any distribution) with `/etc/samba/smb.conf`. The dashboard
+  checks every running container for that file and uses the first one it finds. If more than one has
+  it, People & sharing has a Change option. Logins come from `pdbedit`, groups from `getent`, and shares
+  from `smb.conf`, with container paths mapped back to datasets through the container's bind mounts.
+  Shares made by the dashboard write files as an account named `nas` if one exists in the container,
+  so everyone's files share one owner. A share whose folder belongs to someone else shows Can't write,
+  with the `chown` command in its (i).
+- **NFS**: install `nfs-kernel-server` on the host. Exports use each dataset's own `sharenfs` property,
+  limited to the host's local network.
+- **Snapshots**: install `sanoid` on the host. Schedules are its sections in `/etc/sanoid/sanoid.conf`.
+- **USB backups**: any USB drive with an ext4, XFS or Btrfs filesystem. A drive is used for backups once
+  it holds `.zfs-dashboard-backup.json`.
+- **Health check schedules**: systemd timers named `zfs-dashboard-*`, listed with
+  `systemctl list-timers 'zfs-dashboard-*'`.
+- **Dashboard settings**: only the chosen Samba container and the datasets ticked for USB backups,
+  in `/etc/zfs-dashboard/settings.json`.
 
 ## What it changes on the host
 

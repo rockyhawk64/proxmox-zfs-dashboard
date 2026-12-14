@@ -40,7 +40,16 @@ function usbCard(model, ctx) {
 function formatCommands(d) {
   const dev = d.disk.path;
   const part = /\d$/.test(dev) ? `${dev}p1` : `${dev}1`;
-  return `wipefs -a ${dev}\nparted -s ${dev} mklabel gpt mkpart backup ext4 0% 100%\nmkfs.ext4 -L zfs-backup ${part}`;
+  // Only tools Proxmox always has: wipefs and blockdev (util-linux), sgdisk (Proxmox's own disk tool), mkfs.ext4.
+  // Each step runs only if the one before worked.
+  return [
+    `wipefs -a ${dev}`,
+    `sgdisk -n 1:0:0 -t 1:8300 -c 1:zfs-backup ${dev}`,
+    `blockdev --rereadpt ${dev}`,
+    "udevadm settle",
+    `wipefs -a ${part}`,
+    `mkfs.ext4 -m 0 -L zfs-backup ${part}`,
+  ].join(" &&\n");
 }
 
 function usbDrive(d, usb, model, ctx) {
@@ -49,8 +58,8 @@ function usbDrive(d, usb, model, ctx) {
   const title = h("div", {}, h("b", { text: name }), h("span", { class: "mono muted small", text: `  ${d.disk.name}` }));
   const eject = d.mountpoint ? h("button", { class: "btn sm", type: "button", disabled: busy,
     onclick: () => ctx.act("Ejecting drive", async () => { await ejectDrive(d); return `${name} can be unplugged`; }, USB) }, icon("eject"), "Eject") : null;
-  const formatLink = (why) => linkButton("How to format it", () => commandDialog(`Format ${name}`,
-    `${why} Formatting erases everything on the drive and isn't done from here. Check the device name is right, then run this in the Proxmox Shell:`, formatCommands(d)));
+  const formatLink = (why) => linkButton("How to format", () => commandDialog(`Format ${name}`,
+    `${why} Formatting erases everything on the drive, so it isn't done from here. Check that ${d.disk.path} is this drive, then run this in the Proxmox Shell and press Refresh when it finishes:`, formatCommands(d)));
 
   let right;
   let body = null;

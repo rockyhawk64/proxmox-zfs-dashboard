@@ -93,6 +93,11 @@ export function diskUse(disk) {
   return { state: "empty" };
 }
 
+// A full (extended) SMART test runs inside the drive; smartctl only starts it.
+export function startLongTest(disk) {
+  return run(["smartctl", "-t", "long", disk.path]);
+}
+
 export const USB_MOUNT_ROOT = "/mnt/zfs-dashboard-usb/";
 
 function walk(list, fn) {
@@ -144,6 +149,8 @@ function smartFacts(s) {
     criticalWarning: num(nv.critical_warning),
     nvme: Object.keys(nv).length > 0,
     tests: selfTests(s, first(s.power_on_time && s.power_on_time.hours, nv.power_on_hours)),
+    // The drive's own estimate of how long a full test takes (ATA only).
+    longMinutes: num(s.ata_smart_data && s.ata_smart_data.self_test && s.ata_smart_data.self_test.polling_minutes && s.ata_smart_data.self_test.polling_minutes.extended),
   };
 }
 

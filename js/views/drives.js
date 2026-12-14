@@ -1,10 +1,11 @@
 // Drives: the selected pool's layout, the boot pool (always), drives not in any pool,
 // drive details, and adding or replacing a drive.
 
-import { h, bytesSI, bytesIEC, powerOn, num, titleState, stateClass, bar, shortModel, info, icon, linkButton, modal, field, copyButton } from "../util.js";
+import { h, iconButton, bytesSI, bytesIEC, powerOn, num, titleState, stateClass, bar, shortModel, info, icon, linkButton, modal, field, copyButton } from "../util.js";
 import { poolLayout, driveStatus, capacityLabel, agoText, shortDate } from "./common.js";
 import { poolDrives } from "../data/index.js";
 import { attachDrive, clearErrors } from "../data/zfs.js";
+import { startLongTest } from "../data/disks.js";
 import { importState, importPool, poolNameProblem, clearImportCache } from "../data/imports.js";
 
 export function renderDrives(model, ctx) {
@@ -205,7 +206,10 @@ function detail(d, pool, ctx) {
     const testText = (x) => (x ? `${x.passed === false ? "Failed" : "Passed"}${x.hoursAgo !== null ? `, ${agoText(x.hoursAgo)}` : ""}` : "Never");
     if (t.running) add("Self-test", `Running, ${t.running.remaining}% left`);
     add("Last quick test", testText(t.short), t.short && t.short.passed === false ? "bad" : t.short ? "" : "muted");
-    add("Last full test", testText(t.long), t.long && t.long.passed === false ? "bad" : t.long ? "" : "muted");
+    facts.push(h("div", { class: "fact", style: { alignItems: "center" } }, h("span", { text: "Last full test" }),
+      h("span", { style: { display: "flex", alignItems: "center", gap: "8px" } },
+        h("span", { class: t.long && t.long.passed === false ? "bad" : t.long ? "" : "muted", text: testText(t.long) }),
+        d.disk && !t.running ? iconButton("play", "Run a full test on this drive", () => fullTestDialog(d, ctx)) : null)));
   } else if (s && s.standby) {
     add("SMART", "Asleep, not woken to check", "muted");
   } else if (!d.name.startsWith("/")) {
@@ -234,6 +238,19 @@ function errorNote(d, pool, ctx) {
       ? `The scrub on ${shortDate(sc.date)} found nothing to repair. ZFS keeps these counts until they are reset.`
       : "ZFS keeps these counts until they are reset. Run a scrub first to check the data." }),
     h("div", {}, linkButton("Reset error counts", () => clearDialog(d, pool, ctx))));
+}
+
+function fullTestDialog(d, ctx) {
+  const mins = d.smart && d.smart.longMinutes;
+  const time = Number.isFinite(mins) && mins > 0
+    ? (mins < 90 ? `about ${mins} minutes` : `about ${Math.round(mins / 60)} hours`)
+    : "anywhere from a few minutes on an SSD to many hours on a large hard drive";
+  modal({
+    title: "Run a full test?",
+    intro: `${d.display}${d.kernelName ? ` (${d.kernelName})` : ""} checks every part of itself, which takes ${time}. The drive keeps working while it runs, a little slower. Progress shows here, and the result appears as Last full test. Restarting the server stops the test.`,
+    confirmLabel: "Run full test",
+    onConfirm: () => { ctx.act(`Starting a full test on ${d.display}`, async () => { await startLongTest(d.disk); return "Full test started"; }, ["disks"]); return null; },
+  });
 }
 
 function clearDialog(d, pool, ctx) {

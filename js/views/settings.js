@@ -10,9 +10,10 @@ const GiB = 2 ** 30;
 export function renderSettings(model, ctx) {
   return [h("div", { class: "settings-grid" },
     connected(model),
-    cache(model, ctx),
-    health(model, ctx),
-    poolOptions(model, ctx),
+    // Two independent columns, so a short card isn't pushed down by a tall one beside it.
+    h("div", { class: "settings-cols wide" },
+      h("div", { class: "settings-col" }, cache(model, ctx), poolOptions(model, ctx)),
+      h("div", { class: "settings-col" }, health(model, ctx))),
     diagnostics(model))];
 }
 

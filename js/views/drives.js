@@ -1,7 +1,7 @@
 // Drives: the selected pool's layout, the boot pool (always), drives not in any pool,
 // drive details, and adding or replacing a drive.
 
-import { h, bytesSI, bytesIEC, years, num, titleState, stateClass, bar, shortModel, info, icon, linkButton, modal, field, copyButton } from "../util.js";
+import { h, bytesSI, bytesIEC, powerOn, num, titleState, stateClass, bar, shortModel, info, icon, linkButton, modal, field, copyButton } from "../util.js";
 import { poolLayout, driveStatus, capacityLabel, agoText } from "./common.js";
 import { poolDrives } from "../data/index.js";
 import { attachDrive, clearErrors } from "../data/zfs.js";
@@ -100,7 +100,7 @@ function detail(d, pool, ctx) {
   add("Checksum errors", fmt(d.cksum), d.cksum > 0 ? "warn" : "");
   if (s && s.available) {
     add("SMART overall", s.passed === false ? "Failed" : "Passed", s.passed === false ? "bad" : "");
-    if (Number.isFinite(s.hours)) add("Powered on", `${years(s.hours)} (${Math.round(s.hours).toLocaleString()} h)`);
+    if (Number.isFinite(s.hours)) add("Powered on", s.hours >= 48 ? `${powerOn(s.hours)} (${Math.round(s.hours).toLocaleString()} hours)` : powerOn(s.hours));
     if (Number.isFinite(s.temp)) add("Temperature", `${Math.round(s.temp)} °C`);
     if (Number.isFinite(s.reallocated)) add("Reallocated sectors", String(s.reallocated), s.reallocated > 0 ? "warn" : "");
     if (Number.isFinite(s.pending)) add("Pending sectors", String(s.pending), s.pending > 0 ? "warn" : "");

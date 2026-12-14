@@ -1,6 +1,6 @@
 // Pieces used on more than one page: drive status, drive chips and boxes, pool layout.
 
-import { h, years, titleState, stateClass, bytesSI, num } from "../util.js";
+import { h, powerOn, titleState, stateClass, bytesSI, num } from "../util.js";
 
 // What to call a drive's condition. ZFS's own state wins; SMART adds a warning on top of "Online".
 export function driveStatus(d, pool) {
@@ -26,8 +26,8 @@ export function driveFacts(d) {
   const s = d.smart;
   const bits = [];
   if (s && Number.isFinite(s.temp)) bits.push(`${Math.round(s.temp)} °C`);
-  const y = s ? years(s.hours) : null;
-  if (y) bits.push(`${y} old`);
+  const on = s ? powerOn(s.hours) : null;
+  if (on) bits.push(on);
   return bits.join(", ");
 }
 
@@ -39,7 +39,8 @@ export function capacityLabel(d) {
 export function driveChip(d, pool, onClick) {
   const st = driveStatus(d, pool);
   const sub = st.cls === "ok" ? driveFacts(d) || "Healthy" : st.label;
-  return h("button", { class: `chip ${st.cls === "ok" ? "" : st.cls}`.trim(), type: "button", onclick: onClick, title: d.name },
+  const on = d.smart ? powerOn(d.smart.hours) : null;
+  return h("button", { class: `chip ${st.cls === "ok" ? "" : st.cls}`.trim(), type: "button", onclick: onClick, title: on ? `Powered on for ${on}` : d.name },
     h("span", { class: `led ${st.cls === "ok" ? "" : st.cls}`.trim() }),
     h("span", {},
       h("span", { class: "chip-name", text: [d.display, capacityLabel(d)].filter(Boolean).join(" ") }),

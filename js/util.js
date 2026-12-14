@@ -105,6 +105,16 @@ export function pct(part, whole) {
   return Math.max(0, Math.min(100, (part / whole) * 100));
 }
 
+// Power-on time as one plain amount: hours, then days, then years.
+export function powerOn(hours) {
+  hours = num(hours);
+  if (!Number.isFinite(hours)) return null;
+  if (hours < 48) return `${Math.round(hours).toLocaleString()} hours`;
+  const days = hours / 24;
+  if (days < 730) return `${Math.round(days).toLocaleString()} days`;
+  return `${(days / 365.25).toFixed(1)} years`;
+}
+
 export function years(hours) {
   hours = num(hours);
   if (!Number.isFinite(hours)) return null;

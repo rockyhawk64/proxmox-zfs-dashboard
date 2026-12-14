@@ -2,7 +2,7 @@
 // Deleting backups is shown as a command, never run.
 
 import { h, bytesIEC, bytesSI, pct, bar, info, shortModel, icon, iconButton, linkButton, modal, field, copyButton } from "../util.js";
-import { openDrive, setUpDrive, ejectDrive, startUsbBackup, startVerify, JOB_SCHEDULES, KEEP_OPTIONS, scheduleLabel, addJob, deleteJob, updateJob, runJobNow, jobGuests } from "../data/backups.js";
+import { openDrive, setUpDrive, ejectDrive, startUsbBackup, startVerify, startRestore, listBackupDir, folderDate, JOB_SCHEDULES, KEEP_OPTIONS, scheduleLabel, addJob, deleteJob, updateJob, runJobNow, jobGuests } from "../data/backups.js";
 import { saveConfig } from "../data/config.js";
 
 const USB = ["disks", "usb"];
@@ -13,7 +13,7 @@ export function renderBackups(model, ctx) {
 }
 
 export function backupsRunning(model) {
-  return Boolean(model && ((model.usb && (model.usb.running || model.usb.verifying)) || (model.pveBackups && model.pveBackups.running)));
+  return Boolean(model && ((model.usb && model.usb.running) || (model.pveBackups && model.pveBackups.running)));
 }
 
 function cardHead(title, sub, ...right) {
@@ -32,15 +32,14 @@ function usbCard(model, ctx) {
   const usb = model.usb;
   const head = cardHead("USB backups", "Dated copies on a removable drive, kept away from the server",
     info([
-      "Each backup is a dated folder in backups/ on the drive, holding a complete copy of every dataset you picked.",
+      "Each backup is a dated folder holding a complete copy of the datasets you choose.",
       [
-        "Every folder is complete. Copy any one of them somewhere and you get every file, nothing missing.",
-        "Files that didn't change since the last backup are hard links: the same file stored once but appearing in both folders. That's why later backups take little space.",
-        "Deleting an old folder never affects the others. A file's space is freed only when no folder uses it any more.",
-        "Each dataset is copied from a snapshot, so files changing during the backup don't matter.",
-        "A checksum of every file is saved alongside, so Check can tell if the drive has damaged anything.",
+        "Files that haven't changed are stored once and shared with the previous backup, so each new backup only uses space for what changed.",
+        "Deleting a backup never affects the others.",
+        "Datasets are copied from a snapshot, so files changing during a backup are copied consistently.",
+        "Check re-reads a backup and compares every file with the checksum saved when it was made.",
+        "Restore copies a folder or file into a new folder in a dataset. Nothing already there is changed.",
       ],
-      "The drive uses ext4, which Windows can't open directly. To restore, plug it into the server and copy files out over a share, or read it on a Linux PC.",
     ], null));
   if (!usb) return h("section", { class: "card" }, head, h("div", { class: "error", text: "Couldn't read USB drives. Settings has the details." }));
   if (!usb.drives.length) return h("section", { class: "card" }, head, h("div", { class: "empty", text: "No USB drive connected." }));
@@ -64,7 +63,7 @@ function formatCommands(d) {
 
 function usbDrive(d, usb, model, ctx) {
   const name = `${shortModel(d.disk.smart, d.disk.model || d.disk.name)} ${bytesSI(d.disk.size)}`;
-  const busy = usb.running || usb.verifying;
+  const busy = Boolean(usb.running);
   const title = h("div", {}, h("b", { text: name }), h("span", { class: "mono muted small", text: `  ${d.disk.name}` }));
   const eject = d.mountpoint ? h("button", { class: "btn sm", type: "button", disabled: busy,
     onclick: () => ctx.act("Ejecting drive", async () => { await ejectDrive(d); return `${name} can be unplugged`; }, USB) }, icon("eject"), "Eject") : null;
@@ -86,14 +85,14 @@ function usbDrive(d, usb, model, ctx) {
     case "open":
       right = [eject, h("button", { class: "btn sm primary", type: "button", onclick: () => modal({
         title: `Use ${name} for backups?`,
-        intro: "Adds a backups folder and a small marker file so the dashboard recognises it. Everything else on the drive is left alone.",
+        intro: "Adds a backups folder and a small marker file so the dashboard recognises the drive. Everything else on it is left alone.",
         confirmLabel: "Use for backups",
         onConfirm: () => { ctx.act("Setting up drive", async () => { await setUpDrive(d); return "Drive ready for backups"; }, USB); return null; },
       }) }, "Use for backups")];
       break;
     default:
-      right = [eject, h("button", { class: "btn sm primary", type: "button", disabled: busy, onclick: () => backupDialog(d, model, ctx) }, icon("play"), usb.running ? "Backing up…" : "Back up now")];
-      body = readyDrive(d, usb, ctx);
+      right = [eject, h("button", { class: "btn sm primary", type: "button", disabled: busy, onclick: () => backupDialog(d, model, ctx) }, icon("play"), "Back up now")];
+      body = readyDrive(d, usb, model, ctx);
   }
 
   return h("div", { class: "pool-section" },
@@ -108,71 +107,253 @@ function backupDialog(d, model, ctx) {
   const total = h("span", { class: "field-hint" });
   const update = () => {
     const size = boxes.filter(([, cb]) => cb.checked).reduce((a, [x]) => a + x.used, 0);
-    total.textContent = `${bytesIEC(size)} selected, ${bytesIEC(d.free)} free on the drive. Unchanged files from the last backup take no new space.`;
+    total.textContent = `${bytesIEC(size)} selected. ${bytesIEC(d.free)} free on the drive. Files unchanged since the last backup take no new space.`;
   };
+  const setAll = (v) => { boxes.forEach(([, cb]) => { cb.checked = v; }); update(); };
   boxes.forEach(([, cb]) => cb.addEventListener("change", update));
   update();
   modal({
     title: "Back up now",
-    intro: "Each dataset is copied from a snapshot, so the copy is consistent even if files change during it. The backup continues if this tab is closed.",
+    intro: "Creates a new dated backup on the drive. It runs on the server, so this page can be closed.",
     confirmLabel: "Start backup",
-    body: [h("div", {}, boxes.map(([x, cb]) => h("label", { class: "check" }, cb, x.name, h("span", { class: "muted small", text: bytesIEC(x.used) })))), total],
+    body: [
+      h("div", {},
+        h("div", { class: "subhead", style: { marginBottom: "4px" } }, h("span", { class: "field-label", style: { fontSize: "13px" }, text: "Datasets" }),
+          h("div", { class: "select-links" }, linkButton("Select all", () => setAll(true)), linkButton("Deselect all", () => setAll(false)))),
+        boxes.map(([x, cb]) => h("label", { class: "check" }, cb, h("span", { style: { flex: "1" }, text: x.name }), h("span", { class: "muted small", text: bytesIEC(x.used) })))),
+      total],
     onConfirm: () => {
       const chosen = boxes.filter(([, cb]) => cb.checked).map(([x]) => x.name);
-      if (!chosen.length) return "Pick at least one dataset";
+      if (!chosen.length) return "Select at least one dataset";
       ctx.act("Starting backup", async () => {
         await saveConfig({ usbDatasets: chosen });
         await startUsbBackup(d, chosen);
-        return "Backup started";
-      }, ["config", "usb"]);
+      }, ["config", "usb"], { quiet: true });
       return null;
     },
   });
 }
 
-function readyDrive(d, usb, ctx) {
-  const busy = usb.running || usb.verifying;
-  const latest = d.backups[0];
-  const failed = /^Failed/.test(d.status);
+// Times come as seconds (current scripts) or ISO text (backups made by earlier versions).
+function toDate(x) {
+  if (x === null || x === undefined || x === "") return null;
+  const d = typeof x === "number" ? new Date(x * 1000) : new Date(x);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function dateText(date) {
+  if (!date || Number.isNaN(date.getTime())) return "—";
+  const today = new Date();
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (date.toDateString() === today.toDateString()) return `Today, ${time}`;
+  return `${date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric" })}, ${time}`;
+}
+
+function shortDs(name) {
+  return name.includes("/") ? name.slice(name.indexOf("/") + 1) : name;
+}
+
+// rsync gives "48.20MB/s" and "0:03:12".
+function speed(text) {
+  const m = String(text).match(/^([\d.]+)([kMGT]?B)\/s$/);
+  return m ? `${Number(m[1]).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${m[2]}/s` : text;
+}
+
+function eta(text) {
+  const [hh, mm, ss] = String(text).split(":").map(Number);
+  const secs = (hh || 0) * 3600 + (mm || 0) * 60 + (ss || 0);
+  if (secs < 60) return "less than a minute";
+  if (secs < 3600) return `${Math.round(secs / 60)} min`;
+  return `${Math.floor(secs / 3600)} h ${Math.round((secs % 3600) / 60)} min`;
+}
+
+// What the drive is doing now, or how the last job ended. Finished backups and checks show in the
+// table instead, so only failures and finished restores (with where they went) stay up.
+function activityPanel(d, usb) {
+  const a = d.activity;
+  if (!a) return null;
+  if (a.state === "failed") {
+    return h("div", { class: "activity warn" }, h("span", { class: "status-dot warn" }),
+      h("div", {}, h("b", { text: { backup: "Backup didn't finish", check: "Check didn't finish", restore: "Restore didn't finish" }[a.kind] || "Job didn't finish" }),
+        h("div", { class: "muted small", text: `${a.text}. ${dateText(toDate(a.time))}.` })));
+  }
+  if (a.state === "done") {
+    if (a.kind !== "restore" || !a.target) return null;
+    return h("div", { class: "activity ok" }, icon("check", 18),
+      h("div", { style: { flex: "1", minWidth: "0" } }, h("b", { text: "Restore finished" }),
+        h("div", { class: "muted small", text: `${dateText(toDate(a.time))}. The files are in:` }),
+        h("div", { class: "code", style: { marginTop: "6px" } }, h("span", { text: a.target }), copyButton(a.target))));
+  }
+  if (!usb.running) return null;
+  const p = d.progress;
+  let title; let pct = null; let detail = "";
+  if (a.kind === "backup") {
+    const step = a.total ? Math.min(a.done + 1, a.total) : 0;
+    title = a.total > 1 ? `${a.text} (${step} of ${a.total})` : a.text;
+    if (a.total) pct = ((a.done + (p && /^Copying/.test(a.text) ? p.percent / 100 : /^Recording/.test(a.text) ? 1 : 0)) / a.total) * 100;
+    if (p && /^Copying/.test(a.text)) detail = `${speed(p.speed)}, about ${eta(p.eta)} left on this dataset`;
+    else if (/^Recording/.test(a.text)) detail = "Saving checksums for the files that changed";
+  } else if (a.kind === "check") {
+    title = `Checking the ${dateText(folderDate(a.backup))} backup`;
+    pct = a.total ? (a.done / a.total) * 100 : null;
+    detail = a.total ? `${a.done.toLocaleString()} of ${a.total.toLocaleString()} files` : "";
+  } else {
+    title = "Restoring";
+    pct = p ? p.percent : null;
+    detail = p ? `${speed(p.speed)}, about ${eta(p.eta)} left` : "";
+  }
+  return h("div", { class: "activity running" },
+    h("div", { class: "scan-icon", "aria-hidden": "true" }, icon(a.kind === "check" ? "check" : a.kind === "restore" ? "restore" : "copy", 18)),
+    h("div", { class: "scan-body" },
+      h("div", { class: "scan-top" },
+        h("div", {}, h("b", { text: title }), h("div", { class: "muted small", text: [detail, "Continues if this page is closed."].filter(Boolean).join(". ") })),
+        pct !== null ? h("span", { class: "scan-pct", text: `${Math.floor(pct)}%` }) : null),
+      pct !== null ? bar(pct, "scan-bar") : null));
+}
+
+function readyDrive(d, usb, model, ctx) {
+  const busy = Boolean(usb.running);
+  const checking = usb.running === "check" && d.activity && d.activity.kind === "check" ? d.activity.backup : null;
+  const used = d.size - d.free;
   const rows = d.backups.map((b) => {
     const v = b.verify;
+    const datasets = b.info.datasets || [];
+    let check;
+    if (checking === b.name) check = h("span", { class: "muted", text: "Checking…" });
+    else if (v) {
+      check = h("div", {},
+        h("span", { class: `pill ${v.failed ? "bad" : "ok"}`, text: v.failed ? `${v.failed.toLocaleString()} damaged file${v.failed === 1 ? "" : "s"}` : "No damage found" }),
+        h("div", { class: "muted small", style: { marginTop: "4px" } }, toDate(v.checked) ? `Checked ${dateText(toDate(v.checked))}` : "Checked",
+          busy ? null : [" ", linkButton("Check again", () => checkDialog(d, b, ctx))]));
+    } else {
+      check = h("div", {}, h("span", { class: "muted", text: "Not checked" }), busy ? null : h("div", {}, linkButton("Check", () => checkDialog(d, b, ctx))));
+    }
     return h("tr", { style: { cursor: "default" } },
-      h("th", { scope: "row", text: when(b.name) }),
-      h("td", { class: "muted", text: (b.info.datasets || []).join(", ") }),
-      h("td", { text: Number.isFinite(b.info.changed) ? b.info.changed.toLocaleString() : "—" }),
-      h("td", {}, v ? h("span", { class: `pill ${v.failed ? "bad" : "ok"}`, text: v.failed ? `${v.failed} damaged` : "Checked" })
-        : busy ? h("span", { class: "muted", text: "—" }) : linkButton("Check", () => modal({
-          title: `Check the ${when(b.name)} backup?`,
-          intro: "Reads every file in it back from the drive and compares it with the checksum saved at backup time. It takes about as long as reading that much data.",
-          confirmLabel: "Start check",
-          onConfirm: () => { ctx.act("Starting check", async () => { await startVerify(d, b.name); return "Check started"; }, ["usb"]); return null; },
-        }))),
+      h("th", { scope: "row" }, h("div", { text: dateText(b.date) })),
+      h("td", {}, h("div", { class: "tags" }, datasets.map((x) => h("span", { class: "pill neutral", title: x, text: shortDs(x) })))),
+      h("td", {}, Number.isFinite(b.info.added) ? bytesIEC(b.info.added) : "—",
+        Number.isFinite(b.info.changed) ? h("div", { class: "muted small", text: `${b.info.changed.toLocaleString()} file${b.info.changed === 1 ? "" : "s"}` }) : null),
+      h("td", {}, check),
       h("td", {}, h("div", { class: "actions" },
-        iconButton("trash", `Delete the ${when(b.name)} backup`, () => commandDialog(`Delete the ${when(b.name)} backup`,
-          "Frees the space only this backup uses. The other backups stay complete. Deleting isn't done from here, so run this in the Proxmox Shell:", `rm -rf ${d.mountpoint}/backups/${b.name}`), "danger"))));
+        h("button", { class: "btn sm", type: "button", disabled: busy, onclick: () => restoreDialog(d, b, model, ctx) }, icon("restore"), "Restore"),
+        iconButton("trash", `Delete the ${dateText(b.date)} backup`, () => commandDialog(`Delete the ${dateText(b.date)} backup`,
+          "Frees the space only this backup uses. The other backups stay complete. Deleting isn't done from here; run this in the Proxmox Shell:", `rm -rf ${d.mountpoint}/backups/${b.name}`), "danger"))));
   });
 
   return h("div", { style: { display: "flex", flexDirection: "column", gap: "14px" } },
     h("div", {},
-      bar(pct(d.size - d.free, d.size), pct(d.size - d.free, d.size) > 90 ? "warn" : ""),
+      bar(pct(used, d.size), pct(used, d.size) > 90 ? "warn" : ""),
       h("div", { style: { display: "flex", justifyContent: "space-between", marginTop: "6px" } },
-        h("span", { class: "muted small", text: latest ? `Last backup ${when(latest.name)}` : "No backups yet" }),
-        h("span", { class: "muted small", text: `${bytesIEC(d.free)} free` }))),
-    busy || failed ? h("div", { class: `hint ${failed ? "warn" : "info"}`, style: { marginTop: "0" } },
-      h("span", { class: `status-dot ${failed ? "warn" : "idle"}` }), h("span", { text: d.status || "Starting…" })) : null,
+        h("span", { class: "muted small", text: d.backups.length ? `${d.backups.length} backup${d.backups.length === 1 ? "" : "s"}, newest ${dateText(d.backups[0].date)}` : "No backups yet" }),
+        h("span", { class: "muted small", text: `${bytesIEC(d.free)} free of ${bytesIEC(d.size)}` }))),
+    activityPanel(d, usb),
     rows.length ? h("div", { class: "tablewrap" },
       h("table", { class: "t" },
         h("thead", {}, h("tr", {},
-          h("th", { scope: "col", style: { width: "26%" }, text: "Backup" }), h("th", { scope: "col", style: { width: "34%" }, text: "Datasets" }),
-          h("th", { scope: "col", style: { width: "14%" }, text: "Files copied" }), h("th", { scope: "col", style: { width: "16%" }, text: "Check" }), h("th", { scope: "col", style: { width: "10%" } }))),
-        h("tbody", {}, rows))) : null);
+          h("th", { scope: "col", style: { width: "18%" }, text: "Backup" }), h("th", { scope: "col", style: { width: "30%" }, text: "Datasets" }),
+          h("th", { scope: "col", style: { width: "14%" }, text: "Added" }), h("th", { scope: "col", style: { width: "20%" }, text: "Check" }), h("th", { scope: "col", style: { width: "18%" } }))),
+        h("tbody", {}, rows)))
+      : h("div", { class: "empty", text: "No backups yet. Back up now copies the datasets you choose onto this drive." }));
 }
 
-function when(folder) {
-  const m = String(folder).match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})(\d{2})?$/);
-  if (!m) return folder;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
-  return `${d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}, ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+function checkDialog(d, b, ctx) {
+  modal({
+    title: `Check the ${dateText(b.date)} backup?`,
+    intro: "Reads every file in this backup back from the drive and compares it with the checksum saved when the backup was made. It takes about as long as reading that much data.",
+    confirmLabel: "Start check",
+    onConfirm: () => { ctx.act("Starting check", () => startVerify(d, b.name), ["usb"], { quiet: true }); return null; },
+  });
+}
+
+// ---------- Restore: browse a backup and copy a folder or file into a dataset ----------
+
+function restoreDialog(d, b, model, ctx) {
+  const datasets = model.datasets.filter((x) => typeof x.mountpoint === "string" && x.mountpoint.startsWith("/"));
+  const folderOf = (ds) => ds.replace(/\//g, "_");
+  let selected = null; // { ds, folder, rel, dir, name }
+  const newFolder = `restored-${b.name.replace(/_(\d{2})(\d{2})\d{0,2}$/, "-$1$2")}`;
+
+  const dest = h("select", { class: "sel", "aria-label": "Restore into" },
+    datasets.map((x) => h("option", { value: x.name, text: x.name })));
+  const summary = h("div", { class: "restore-summary" });
+  const update = () => {
+    const target = datasets.find((x) => x.name === dest.value);
+    summary.replaceChildren(selected
+      ? h("div", {},
+        h("div", { class: "muted small", text: "Will be copied to" }),
+        h("div", { class: "mono small restore-path", text: `${target ? target.mountpoint : ""}/${newFolder}${selected.rel === "." ? "" : `/${selected.rel}`}` }))
+      : h("div", { class: "muted small", text: "Select a folder or file to restore." }));
+  };
+  dest.addEventListener("change", update);
+
+  const select = (item, row) => {
+    selected = item;
+    treeBox.querySelectorAll(".tree-row.sel").forEach((r) => { r.classList.remove("sel"); r.setAttribute("aria-selected", "false"); });
+    row.classList.add("sel");
+    row.setAttribute("aria-selected", "true");
+    if (datasets.some((x) => x.name === item.ds)) dest.value = item.ds;
+    update();
+  };
+
+  // One row; folders load their contents the first time they're opened.
+  const node = (item, level) => {
+    const kids = h("div", { role: "group", hidden: true });
+    let loaded = false;
+    const chevron = item.dir ? h("span", { class: "tree-chev" }, icon("chevron", 14)) : h("span", { class: "tree-chev" });
+    const row = h("button", { class: "tree-row", type: "button", role: "treeitem", "aria-selected": "false", "aria-expanded": item.dir ? "false" : null, style: { paddingLeft: `${8 + level * 18}px` } },
+      chevron,
+      h("span", { class: `tree-icon ${item.dir ? "dir" : ""}`.trim() }, icon(level === 0 ? "database" : item.dir ? "folder" : "file", 16)),
+      h("span", { class: "tree-name", text: item.name }),
+      item.dir ? null : h("span", { class: "tree-size", text: bytesIEC(item.size) }));
+    const toggle = async (open) => {
+      if (!item.dir) return;
+      const show = open === undefined ? kids.hidden : open;
+      kids.hidden = !show;
+      row.setAttribute("aria-expanded", show ? "true" : "false");
+      row.classList.toggle("open", show);
+      if (show && !loaded) {
+        loaded = true;
+        kids.replaceChildren(h("div", { class: "tree-note", style: { paddingLeft: `${34 + (level + 1) * 18}px` }, text: "Loading…" }));
+        try {
+          const res = await listBackupDir(d, b.name, item.folder, item.rel);
+          kids.replaceChildren(...[
+            ...res.items.map((x) => node({ ...item, name: x.name, dir: x.dir, size: x.size, rel: item.rel === "." ? x.name : `${item.rel}/${x.name}` }, level + 1)),
+            !res.items.length ? h("div", { class: "tree-note", style: { paddingLeft: `${34 + (level + 1) * 18}px` }, text: "Empty folder" }) : null,
+            res.more ? h("div", { class: "tree-note", style: { paddingLeft: `${34 + (level + 1) * 18}px` }, text: "Only the first 2,000 items are shown. Restore this folder to get all of it." }) : null,
+          ].filter(Boolean));
+        } catch (err) {
+          kids.replaceChildren(h("div", { class: "tree-note bad-text", text: `Couldn't open: ${err.message || err}` }));
+        }
+      }
+    };
+    chevron.addEventListener("click", (e) => { e.stopPropagation(); toggle(); });
+    row.addEventListener("click", () => { select(item, row); if (item.dir) toggle(true); });
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight") { e.preventDefault(); toggle(true); }
+      if (e.key === "ArrowLeft") { e.preventDefault(); toggle(false); }
+    });
+    return h("div", { role: "none" }, row, kids);
+  };
+
+  const treeBox = h("div", { class: "tree", role: "tree", "aria-label": "Backup contents" },
+    (b.info.datasets || []).map((ds) => node({ ds, folder: folderOf(ds), rel: ".", name: ds, dir: true, size: 0 }, 0)));
+  update();
+
+  modal({
+    title: `Restore from ${dateText(b.date)}`,
+    intro: "Pick a folder or file. It's copied into a new folder in the dataset you choose, so nothing already there is changed.",
+    confirmLabel: "Restore",
+    wide: true,
+    body: [treeBox, h("div", { class: "restore-foot" }, field("Restore into", dest), summary)],
+    onConfirm: () => {
+      if (!selected) return "Select a folder or file to restore";
+      const target = datasets.find((x) => x.name === dest.value);
+      if (!target) return "Pick a dataset to restore into";
+      const item = selected;
+      ctx.act(`Restoring ${item.rel === "." ? item.ds : item.name}`, () => startRestore(d, b.name, item.folder, item.rel, target.mountpoint, newFolder), ["usb"], { quiet: true });
+      return null;
+    },
+  });
 }
 
 // ---------- Proxmox backup jobs ----------

@@ -94,7 +94,7 @@ Only when you press a button or change a setting:
 | Add a drive to a mirror | `zpool attach <pool> <drive> <new drive>` |
 | Reset a drive's error counts | `zpool clear <pool> <drive>` |
 | USB: Open, Use for backups, Eject | `mount`, writes `.zfs-dashboard-backup.json` and a `backups` folder, `umount` |
-| USB: Back up now, Check | Runs `/usr/local/lib/zfs-dashboard/usb-backup.sh` or `usb-verify.sh` with `systemd-run` |
+| USB: Back up now, Check, Restore | Runs `usb-backup.sh`, `usb-verify.sh` or `usb-restore.sh` from `scripts/` with `systemd-run` |
 | Add a backup job | `pvesh create /cluster/backup`, plus `zfs create` and `pvesm add dir` when saving to a new dataset |
 | Edit, run or delete a backup job | `pvesh set` or `pvesh delete /cluster/backup/<id>`, `vzdump` with `systemd-run`. Deleting a job keeps its backups. |
 | Cache limit, Apply | Writes `zfs_arc_max`, `/etc/modprobe.d/zfs.conf`, runs `update-initramfs -u -k all` |
@@ -116,11 +116,19 @@ SMART checks use `smartctl -n standby`, so drives that have spun down aren't wok
 
 ## USB backups
 
-Each backup is a dated folder in `backups/` on the drive with a full copy of each dataset, taken from
-a temporary snapshot so it's consistent. Files that haven't changed are hard links to the previous
-folder, so they take no extra space, and any folder can be deleted without affecting the others.
-Next to each dataset's folder is a `.sha256` list of every file. **Check** re-reads the folder and
-compares. The drive needs ext4, XFS or Btrfs.
+Each backup is a dated folder in `backups/` on the drive with a complete copy of each chosen dataset,
+taken from a temporary snapshot so it's consistent. Files that haven't changed are hard links to the
+previous backup, so they take no extra space, and any backup can be deleted without affecting the others.
+Next to each dataset's folder is a `.sha256` list of every file. The drive needs ext4, XFS or Btrfs.
+
+- **Back up now** runs `scripts/usb-backup.sh`.
+- **Check** runs `scripts/usb-verify.sh`, which re-reads a backup and compares every file with its checksum.
+- **Restore** lets you browse a backup, pick a folder or file, and copies it with `scripts/usb-restore.sh`
+  into a new `restored-<date>` folder in the dataset you choose. Nothing that already exists is changed,
+  and the restored files take the owner of the dataset's own folder so shares can use them.
+
+The scripts are copied to `/usr/local/lib/zfs-dashboard/` and run with `systemd-run`, so they keep going
+if the browser is closed. Progress is written to `backups/.status` and `backups/.progress` on the drive.
 
 ## Trying it on a test pool
 
@@ -145,6 +153,7 @@ js/app.js            Tabs, pool switch, refresh, action progress messages
 js/util.js           DOM builder, command runner, formatting
 js/data/             One file per source: zfs, disks, pve, samba, backups, snapshots, settings, system, config
 js/views/            One file per page
+scripts/             USB backup, check and restore scripts (copied to /usr/local/lib/zfs-dashboard when used)
 ```
 
 If something looks wrong, open **Settings, Diagnostics, Copy all** and paste the output.

@@ -8,9 +8,10 @@ const MARKER = ".zfs-dashboard-backup.json";
 export const GOOD_FS = ["ext4", "xfs", "btrfs"];
 const USB_UNIT = "zfs-dashboard-usb-backup";
 const VERIFY_UNIT = "zfs-dashboard-usb-verify";
+const RESTORE_UNIT = "zfs-dashboard-usb-restore";
 const VZDUMP_UNIT = "zfs-dashboard-vzdump";
 
-// ---------- USB drive ----------
+// ---------- USB ----------
 
 // Every USB drive is in exactly one state:
 // blank        no filesystem at all
@@ -28,15 +29,17 @@ export async function loadUsb(disks) {
     else if (!good) state = "unsupported";
     else if (!good.mounted.length) state = "closed";
     else state = "open";
-    return { disk, part, state, mountpoint: good && good.mounted[0] ? good.mounted[0] : null, backups: [], marker: null, size: NaN, free: NaN, status: "" };
+    return { disk, part, state, mountpoint: good && good.mounted[0] ? good.mounted[0] : null, backups: [], marker: null, size: NaN, free: NaN, activity: null, progress: null };
   });
 
   const open = drives.filter((d) => d.mountpoint);
   if (open.length) {
+    // One pass per drive: marker, free space, current activity, and each backup's summary.
     const script = `for m in "$@"; do
 echo "@@drive $m"; cat "$m/${MARKER}" 2>/dev/null; echo
 echo "@@df"; df -B1 --output=size,avail "$m" | tail -n 1
 echo "@@status"; cat "$m/backups/.status" 2>/dev/null
+echo "@@progress"; tail -c 400 "$m/backups/.progress" 2>/dev/null | tr '\\r' '\\n' | grep '%' | tail -n 1
 for d in "$m"/backups/*/; do [ -f "$d/info.json" ] || continue; echo "@@backup $(basename "$d")"; cat "$d/info.json"; echo; if [ -f "$d/verify.json" ]; then echo "@@verify"; cat "$d/verify.json"; echo; fi; done
 done
 true`;
@@ -45,30 +48,44 @@ true`;
       const mp = chunk.slice(0, chunk.indexOf("\n"));
       const d = open.find((x) => x.mountpoint === mp);
       if (!d) continue;
-      const [head, ...rest] = chunk.slice(mp.length + 1).split("\n@@df\n");
-      d.marker = parseJSON(head.trim());
+      const part = (name) => { const m = chunk.match(new RegExp(`@@${name}\\n([\\s\\S]*?)(?=\\n@@|$)`)); return m ? m[1].trim() : ""; };
+      d.marker = parseJSON(chunk.slice(mp.length + 1).split("\n@@df")[0].trim());
       if (d.marker) d.state = "ready";
-      const body = rest.join("");
-      const [dfLine = "", afterDf = ""] = body.split("\n@@status\n");
-      const [size, avail] = dfLine.trim().split(/\s+/).map(num);
+      const [size, avail] = part("df").split(/\s+/).map(num);
       d.size = size; d.free = avail;
-      const [status = "", ...backups] = afterDf.split("@@backup ");
-      d.status = status.trim();
-      d.backups = backups.map((b) => {
+      d.activity = parseJSON(part("status"));
+      d.progress = parseProgress(part("progress"));
+      d.backups = chunk.split("@@backup ").slice(1).map((b) => {
         const name = b.slice(0, b.indexOf("\n"));
         const [info, verify] = b.slice(name.length + 1).split("@@verify\n");
-        return { name, info: parseJSON(info.trim()) || {}, verify: verify ? parseJSON(verify.trim()) : null };
-      }).sort((a, b) => b.name.localeCompare(a.name));
+        return { name, date: folderDate(name), info: parseJSON(info.split("\n@@")[0].trim()) || {}, verify: verify ? parseJSON(verify.split("\n@@")[0].trim()) : null };
+      }).sort((x, y) => y.name.localeCompare(x.name));
     }
   }
 
-  const active = await logged("usb jobs", runLoose(["systemctl", "is-active", `${USB_UNIT}.service`, `${VERIFY_UNIT}.service`])).catch(() => "");
-  const [backupState = "", verifyState = ""] = String(active).split("\n").map((s) => s.trim());
-  return { drives, running: backupState === "active" || backupState === "activating", verifying: verifyState === "active" || verifyState === "activating" };
+  const active = await logged("usb jobs", runLoose(["systemctl", "is-active", `${USB_UNIT}.service`, `${VERIFY_UNIT}.service`, `${RESTORE_UNIT}.service`])).catch(() => "");
+  const [b = "", v = "", r = ""] = String(active).split("\n").map((x) => x.trim());
+  const on = (x) => x === "active" || x === "activating";
+  const running = on(b) ? "backup" : on(v) ? "check" : on(r) ? "restore" : null;
+  // A status file still saying "running" with no job running means the job was stopped (e.g. a reboot).
+  for (const d of drives) if (d.activity && d.activity.state === "running" && !running) d.activity = { ...d.activity, state: "failed", text: "Stopped before it finished" };
+  return { drives, running };
 }
 
 function parseJSON(text) {
   try { return text ? JSON.parse(text) : null; } catch { return null; }
+}
+
+// rsync's progress line: "  1,234,567  45%  10.5MB/s    0:01:23 (xfr#12, to-chk=100/500)"
+function parseProgress(line) {
+  const m = String(line || "").match(/([\d,]+)\s+(\d+)%\s+(\S+\/s)\s+(\d+:\d+:\d+)/);
+  return m ? { bytes: Number(m[1].replace(/,/g, "")), percent: Number(m[2]), speed: m[3], eta: m[4] } : null;
+}
+
+// Backup folders are named 2026-12-14_173700.
+export function folderDate(name) {
+  const m = String(name).match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})(\d{2})?$/);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0)) : null;
 }
 
 export async function openDrive(drive) {
@@ -89,79 +106,20 @@ export async function ejectDrive(drive) {
   if (drive.mountpoint.startsWith(USB_MOUNT_ROOT)) await runLoose(["rmdir", drive.mountpoint]);
 }
 
-const BACKUP_SH = `#!/bin/sh
-# Written by ZFS Dashboard: copies datasets to a USB drive as a dated folder.
-# Files that haven't changed are hard links to the previous folder, so every folder
-# is a complete copy but only changed files take new space.
-set -eu
-dest="$1"; shift
-root="$dest/backups"
-mkdir -p "$root"
-status="$root/.status"
-trap 'rc=$?; [ $rc -eq 0 ] || echo "Failed (exit $rc). Details: journalctl -u ${USB_UNIT}" > "$status"' EXIT
-command -v rsync >/dev/null || { echo "rsync is not installed (apt install rsync)" > "$status"; exit 1; }
-rm -rf "$root"/*.partial
-stamp=$(date +%Y-%m-%d_%H%M%S)
-prev=$(ls -1d "$root"/[0-9]*_[0-9]* 2>/dev/null | grep -v '\\.partial$' | tail -n 1 || true)
-new="$root/$stamp.partial"
-rm -rf "$new"; mkdir -p "$new"
-total=$#; i=0; changed=0; list=""
-for ds in "$@"; do
-  i=$((i + 1))
-  mp=$(zfs get -H -o value mountpoint "$ds")
-  folder=$(printf '%s' "$ds" | tr '/' '_')
-  snap="zfs-dashboard-usb"
-  echo "Copying $ds ($i of $total)" > "$status"
-  zfs destroy "$ds@$snap" 2>/dev/null || true
-  zfs snapshot "$ds@$snap"
-  link=""
-  if [ -n "$prev" ] && [ -d "$prev/$folder" ]; then link="--link-dest=$prev/$folder"; fi
-  rsync -aHAX --numeric-ids $link --out-format='%n' "$mp/.zfs/snapshot/$snap/" "$new/$folder/" > "$new/.out"
-  grep -v '/$' "$new/.out" > "$new/.changed" || true
-  zfs destroy "$ds@$snap"
-  echo "Recording checksums for $ds ($i of $total)" > "$status"
-  (cd "$new/$folder" && find . -type f -printf '%P\\n') > "$new/.all"
-  if [ -n "$prev" ] && [ -f "$prev/$folder.sha256" ]; then
-    awk 'FILENAME == ARGV[1] { c[$0] = 1; next } FILENAME == ARGV[2] { a[$0] = 1; next } { p = substr($0, 67); if ((p in a) && !(p in c)) print }' "$new/.changed" "$new/.all" "$prev/$folder.sha256" > "$new/$folder.sha256"
-  else
-    : > "$new/$folder.sha256"
-    cp "$new/.all" "$new/.changed"
-  fi
-  (cd "$new/$folder" && tr '\\n' '\\0' < "$new/.changed" | xargs -0 -r sha256sum -- >> "$new/$folder.sha256")
-  changed=$((changed + $(wc -l < "$new/.changed")))
-  list="$list\\"$ds\\","
-done
-rm -f "$new/.changed" "$new/.all" "$new/.out"
-printf '{"finished":"%s","datasets":[%s],"changed":%s}\\n' "$(date -Iseconds)" "\${list%,}" "$changed" > "$new/info.json"
-mv "$new" "$root/$stamp"
-echo "Finished $stamp" > "$status"
-`;
-
-const VERIFY_SH = `#!/bin/sh
-# Written by ZFS Dashboard: re-reads every file in one backup folder and compares checksums.
-set -u
-dir="$1"
-status="$(dirname "$dir")/.status"
-failed=0
-for m in "$dir"/*.sha256; do
-  [ -f "$m" ] || continue
-  folder="\${m%.sha256}"
-  echo "Checking $(basename "$dir") $(basename "$folder")" > "$status"
-  n=$(cd "$folder" && sha256sum -c --quiet "$m" 2>&1 | grep -c 'FAILED' || true)
-  failed=$((failed + n))
-done
-printf '{"checked":"%s","failed":%s}\\n' "$(date -Iseconds)" "$failed" > "$dir/verify.json"
-echo "Checked $(basename "$dir"): $failed problems" > "$status"
-`;
-
+// The scripts ship with the dashboard (scripts/) and are copied into place before each run,
+// so updating the dashboard updates them too.
+const SCRIPTS = ["usb-backup.sh", "usb-verify.sh", "usb-restore.sh"];
 async function installScripts() {
   await run(["mkdir", "-p", LIB]);
-  await writeFile(`${LIB}/usb-backup.sh`, BACKUP_SH);
-  await writeFile(`${LIB}/usb-verify.sh`, VERIFY_SH);
-  await run(["chmod", "755", `${LIB}/usb-backup.sh`, `${LIB}/usb-verify.sh`]);
+  for (const name of SCRIPTS) {
+    const res = await fetch(`scripts/${name}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`Couldn't read the dashboard's ${name}`);
+    await writeFile(`${LIB}/${name}`, await res.text());
+  }
+  await run(["chmod", "755", ...SCRIPTS.map((n) => `${LIB}/${n}`)]);
 }
 
-// Runs as a systemd unit, so it keeps going after the browser tab is closed.
+// Each runs as a systemd unit, so it keeps going after the browser tab is closed.
 export async function startUsbBackup(drive, datasets) {
   if (!datasets.length) throw new Error("Pick at least one dataset");
   await installScripts();
@@ -171,6 +129,26 @@ export async function startUsbBackup(drive, datasets) {
 export async function startVerify(drive, backupName) {
   await installScripts();
   await run(["systemd-run", `--unit=${VERIFY_UNIT}`, "--collect", "--quiet", `${LIB}/usb-verify.sh`, `${drive.mountpoint}/backups/${backupName}`]);
+}
+
+// Restore a folder or file (rel, "." for everything) from one dataset's folder in a backup
+// into a new folder inside a dataset. Nothing existing is changed.
+export async function startRestore(drive, backupName, folder, rel, destMountpoint, newFolder) {
+  await installScripts();
+  await run(["systemd-run", `--unit=${RESTORE_UNIT}`, "--collect", "--quiet", `${LIB}/usb-restore.sh`,
+    `${drive.mountpoint}/backups/${backupName}/${folder}`, rel || ".", destMountpoint, newFolder]);
+}
+
+// One level of a backup folder, for the restore browser. Folders first, then files, by name.
+export async function listBackupDir(drive, backupName, folder, rel) {
+  const dir = [`${drive.mountpoint}/backups/${backupName}`, folder, rel].filter((x) => x && x !== ".").join("/");
+  const out = await run(["sh", "-c", 'find "$1" -mindepth 1 -maxdepth 1 -printf "%y\\t%s\\t%f\\n" 2>/dev/null | head -n 2001; true', "sh", dir]);
+  const items = out.split("\n").filter(Boolean).map((l) => {
+    const [type, size, ...name] = l.split("\t");
+    return { name: name.join("\t"), dir: type === "d", size: Number(size) };
+  });
+  items.sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+  return { items: items.slice(0, 2000), more: items.length > 2000 };
 }
 
 // ---------- Proxmox backup jobs (vzdump) ----------

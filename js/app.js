@@ -49,16 +49,18 @@ const ctx = {
   set(patch) { Object.assign(state, patch); save(); render(); },
   // Run a change on the server with a progress message, then reload what it touched
   // (reload: list of sources, see data/index.js) or everything.
-  async act(label, fn, reload = null) {
+  // quiet: for jobs whose progress shows on the page itself, only failures get a message.
+  async act(label, fn, reload = null, { quiet = false } = {}) {
     if (busy) { toast("bad", "Another change is still running. Try again in a moment."); return; }
     busy = true;
     ctx.setBusy(true);
-    const t = toast("info", `${label}…`, 0);
+    const t = quiet ? null : toast("info", `${label}…`, 0);
     try {
       const result = await fn();
-      t.update("ok", typeof result === "string" ? result : `${label}: done`);
+      if (t) t.update("ok", typeof result === "string" ? result : `${label}: done`);
     } catch (err) {
-      t.update("bad", `${label} failed: ${String((err && (err.message || err.problem)) || err).trim()}`, 0);
+      const text = `${label} failed: ${String((err && (err.message || err.problem)) || err).trim()}`;
+      if (t) t.update("bad", text, 0); else toast("bad", text, 0);
     }
     busy = false;
     clearSnapshotCache();
@@ -193,14 +195,15 @@ cockpit.transport.wait(() => {
   refresh();
   // Auto-refresh only on read-only pages, so it never wipes something you are editing.
   // Backups also refresh while a backup is running, to follow its progress.
-  // Running backups refresh faster, so their progress moves.
+  // Every 5 seconds: running USB jobs update their progress; scrubs and copies every 15 seconds;
+  // Overview and Drives fully every minute.
   let ticks = 0;
   setInterval(() => {
     ticks++;
     const typing = document.activeElement && root.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
     if (document.hidden || busy || loading || typing || document.querySelector(".overlay")) return;
     if (state.tab === "backups" && backupsRunning(model)) refresh(["usb", "pveBackups"]);
-    else if (["overview", "drives"].includes(state.tab) && model && model.pools.some((p) => p.scan && p.scan.running) && ticks % 4 !== 0) refresh(["pools"]);
-    else if (ticks % 4 === 0 && ["overview", "drives"].includes(state.tab)) refresh();
-  }, REFRESH_MS / 4);
+    else if (ticks % 12 === 0 && ["overview", "drives"].includes(state.tab)) refresh();
+    else if (ticks % 3 === 0 && ["overview", "drives"].includes(state.tab) && model && model.pools.some((p) => p.scan && p.scan.running)) refresh(["pools"]);
+  }, 5000);
 });

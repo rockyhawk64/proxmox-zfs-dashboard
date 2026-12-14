@@ -184,6 +184,7 @@ export async function loadPveBackups(pve) {
       exclude: j.exclude ? String(j.exclude).split(",").map(Number) : [],
       enabled: j.enabled === undefined || String(j.enabled) === "1",
       keep: keepOf(j["prune-backups"]),
+      prune: j["prune-backups"] || null,
       mode: j.mode || "snapshot",
       compress: j.compress || "zstd",
       comment: j.comment || "",
@@ -202,9 +203,61 @@ function keepOf(prune) {
   return m ? Number(m[1]) : null;
 }
 
+// Proxmox schedules are systemd calendar events. The common shapes are put in words
+// ("mon..fri 22:30" is "Weekdays, 10:30 pm"); anything else is shown as written.
+const DAY_NAMES = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
+const DAY_ORDER = Object.keys(DAY_NAMES);
 export function scheduleLabel(schedule) {
   const known = JOB_SCHEDULES.find((s) => s.id === schedule);
-  return known ? known.label : schedule || "No schedule";
+  if (known) return known.label;
+  const raw = String(schedule || "").trim();
+  if (!raw) return "No schedule";
+  const s = raw.toLowerCase();
+  if (s === "hourly") return "Every hour";
+  if (s === "daily") return "Every day, 12:00 am";
+  if (s === "weekly") return "Every Monday, 12:00 am";
+  const every = s.match(/^\*\/(\d+):(\d{2})$/);
+  if (every) return `Every ${every[1]} hours`;
+  const m = s.match(/^(?:([a-z.,]+)\s+)?(\d{1,2}):(\d{2})$/);
+  if (!m) return raw;
+  const time = clock(Number(m[2]), Number(m[3]));
+  const days = dayText(m[1]);
+  return days ? `${days}, ${time}` : raw;
+}
+
+function clock(hh, mm) {
+  const h12 = hh % 12 === 0 ? 12 : hh % 12;
+  return `${h12}:${String(mm).padStart(2, "0")} ${hh < 12 ? "am" : "pm"}`;
+}
+
+function dayText(spec) {
+  if (!spec) return "Every day";
+  const set = new Set();
+  for (const part of spec.split(",")) {
+    const r = part.match(/^([a-z]{3})(?:\.\.([a-z]{3}))?$/);
+    if (!r || !DAY_NAMES[r[1]] || (r[2] && !DAY_NAMES[r[2]])) return null;
+    const a = DAY_ORDER.indexOf(r[1]);
+    const b = r[2] ? DAY_ORDER.indexOf(r[2]) : a;
+    for (let i = a; ; i = (i + 1) % 7) { set.add(DAY_ORDER[i]); if (i === b) break; }
+  }
+  const list = DAY_ORDER.filter((d) => set.has(d));
+  if (list.length === 7) return "Every day";
+  if (list.join() === "mon,tue,wed,thu,fri") return "Weekdays";
+  if (list.join() === "sat,sun") return "Weekends";
+  if (list.length === 1) return `Every ${DAY_NAMES[list[0]]}`;
+  const names = list.map((d) => DAY_NAMES[d]);
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+// How many backups a job keeps, from its prune-backups setting.
+export function keepLabel(job) {
+  if (job.keep) return `Last ${job.keep}`;
+  const p = job.prune;
+  const parts = typeof p === "object" && p ? Object.entries(p) : String(p || "").split(",").map((x) => x.split("="));
+  const words = { "keep-hourly": "hourly", "keep-daily": "daily", "keep-weekly": "weekly", "keep-monthly": "monthly", "keep-yearly": "yearly" };
+  const out = parts.filter(([k, v]) => words[k] && Number(v) > 0).map(([k, v]) => `${v} ${words[k]}`);
+  if (parts.some(([k]) => k === "keep-all")) return "All";
+  return out.length ? out.join(", ") : "Storage default";
 }
 
 // Where: an existing backup storage, or a dataset (made if needed) that gets added as Proxmox storage.
@@ -251,4 +304,12 @@ export async function runJobNow(job) {
 export function jobGuests(job, pve) {
   const guests = [...pve.containers.map((c) => ({ ...c, type: "lxc" })), ...pve.vms.map((v) => ({ ...v, type: "qemu" }))];
   return guests.filter((g) => (job.all ? !job.exclude.includes(g.id) : job.vmids.includes(g.id)));
+}
+
+// Backup jobs whose storage isn't in Proxmox any more.
+export function brokenJobs(model) {
+  const pb = model.pveBackups;
+  const pve = model.pve;
+  if (!pb || !pve || !pve.storage.length) return [];
+  return pb.jobs.filter((j) => j.storage && !pve.storage.some((s) => s.id === j.storage));
 }

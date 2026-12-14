@@ -61,9 +61,9 @@ export function scheduleFor(sanoid, dataset) {
 }
 
 export function describe(s) {
-  if (!s || !s.autosnap) return { label: "Off", keeps: "—" };
+  if (!s || !s.autosnap) return { label: "Off", keeps: "None" };
   const on = PERIODS.filter((p) => s[p] > 0);
-  if (!on.length) return { label: "Off", keeps: "—" };
+  if (!on.length) return { label: "Off", keeps: "None" };
   return { label: on[0].charAt(0).toUpperCase() + on[0].slice(1), keeps: on.map((p) => `${s[p]} ${p}`).join(", ") };
 }
 

@@ -275,12 +275,26 @@ export async function removeUser(samba, name) {
 
 // ---------- NFS, through ZFS's own sharenfs property ----------
 
+// sharenfs on Linux: "off", "on" (every network, read & write), or comma-separated
+// options such as "rw=@192.168.50.0/24,no_root_squash". Anything else is kept as raw text.
 export function nfsMode(value) {
   const v = String(value || "off").trim();
   if (v === "off") return { mode: "off" };
-  const m = v.match(/^(rw|ro)=@?([0-9./]+)$/);
-  if (m) return { mode: m[1], subnet: m[2] };
-  return { mode: "custom", raw: v };
+  if (v === "on") return { mode: "rw", everyone: true, extras: [] };
+  let mode = null;
+  let subnet = null;
+  let everyone = false;
+  const extras = [];
+  for (const opt of v.split(",").map((x) => x.trim()).filter(Boolean)) {
+    const m = opt.match(/^(rw|ro)(?:=(.*))?$/);
+    if (m && !mode) {
+      mode = m[1];
+      if (m[2] === undefined || m[2] === "" || m[2] === "*") everyone = true;
+      else subnet = m[2].split(":").map((x) => x.replace(/^@/, "")).join(", ");
+    } else extras.push(opt);
+  }
+  if (!mode) return { mode: "custom", raw: v };
+  return { mode, subnet, everyone, extras };
 }
 
 export function setNfs(dataset, mode, subnet) {

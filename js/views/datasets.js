@@ -1,7 +1,7 @@
 // Datasets: every dataset in the selected pool, its settings (editable), what uses it,
 // how to connect, and creating new ones. Deleting is shown as a command, never run.
 
-import { h, bytesIEC, pct, bar, info, copyButton, num, icon, linkButton, modal, field } from "../util.js";
+import { fillClass, h, bytesIEC, pct, bar, info, copyButton, num, icon, linkButton, modal, field } from "../util.js";
 import { createDataset, setProp, inheritProp } from "../data/zfs.js";
 
 let sambaId = null;
@@ -34,7 +34,7 @@ function table(list, selected, pool, ctx) {
       h("span", { class: "indent", style: { width: `${(d.depth - 1) * 18 + 14}px` } }),
       h("span", { class: "swatch", style: { background: COLORS[i % COLORS.length] } }),
       d.name.split("/").pop()]),
-  h("td", { text: usedText(d) }),
+  h("td", { class: quotaFull(d) ? "warn-text" : "", text: bytesIEC(d.used) }),
   h("td", { class: "muted", text: d.depth === 0 && !d.snapshots ? "" : String(d.snapshots) }),
   h("td", {}, d.depth === 0 ? null : h("div", { class: "tags" }, usedByTags(d))));
 
@@ -52,6 +52,10 @@ function table(list, selected, pool, ctx) {
     !children.length ? h("div", { class: "empty", text: "No datasets yet. Datasets are folders with their own settings, snapshots and sharing." }) : null);
 }
 
+function quotaFull(d) {
+  return Number.isFinite(d.quota) && d.quota > 0 && d.used >= d.quota * 0.9;
+}
+
 function usedText(d) {
   return Number.isFinite(d.quota) && d.quota > 0 ? `${bytesIEC(d.used)} of ${bytesIEC(d.quota)}` : bytesIEC(d.used);
 }
@@ -63,7 +67,7 @@ function usedByTags(d) {
   if (u.nfs) tags.push(h("span", { class: "pill info", text: "NFS" }));
   for (const s of u.storage || []) tags.push(h("span", { class: "pill neutral", text: "Proxmox backups" }));
   for (const c of u.containers || []) if (c.ct.id !== sambaId) tags.push(h("span", { class: "pill neutral", text: c.ct.name }));
-  return tags.length ? tags : h("span", { class: "muted small", text: "—" });
+  return tags.length ? tags : h("span", { class: "muted small", text: "Nothing" });
 }
 
 // ---------- New dataset ----------
@@ -138,6 +142,17 @@ function newDialog(list, pool, ctx) {
 
 // ---------- Detail ----------
 
+// Nearly full: a dataset near its own space limit, or a pool with little room left.
+function fullNote(d, total) {
+  const p = pct(d.used, total);
+  if (p < 80) return null;
+  const hasQuota = Number.isFinite(d.quota) && d.quota > 0;
+  const text = hasQuota && d.used >= d.quota * 0.8
+    ? `${Math.round(p)}% of its space limit is used. Writes fail once it's full. Raise the limit in Edit settings or free up space.`
+    : `${Math.round(p)}% of the pool's space is used. ZFS slows down when a pool is over 80% full.`;
+  return h("div", { class: `small ${p >= 90 ? "bad-text" : "warn-text"}`, style: { marginTop: "8px" }, text });
+}
+
 function ratio(r) {
   const n = num(r);
   return Number.isFinite(n) ? `${n.toFixed(2)}×` : String(r);
@@ -151,10 +166,11 @@ function detail(d, list, model, ctx) {
       h("h2", { style: { fontSize: "20px" }, text: shortName }),
       h("div", { class: "mono muted small", style: { marginTop: "4px" }, text: d.mountpoint || "" })),
     h("div", {},
-      bar(pct(d.used, total)),
+      bar(pct(d.used, total), fillClass(pct(d.used, total))),
       h("div", { style: { display: "flex", justifyContent: "space-between", marginTop: "6px" } },
         h("span", { class: "muted small", text: `${usedText(d)} used` }),
-        h("span", { class: "muted small", text: `${bytesIEC(d.available)} free` }))),
+        h("span", { class: "muted small", text: `${bytesIEC(d.available)} free` })),
+      fullNote(d, total)),
 
     h("div", {},
       h("h3", { class: "section-label", text: "Settings" }),
@@ -196,7 +212,7 @@ function settings(d, list, ctx) {
 }
 
 function compName(c) {
-  return { lz4: "LZ4", zstd: "ZSTD", off: "Off", on: "On" }[c] || String(c || "—").toUpperCase();
+  return { lz4: "LZ4", zstd: "ZSTD", off: "Off", on: "On" }[c] || (c ? String(c).toUpperCase() : "Unknown");
 }
 
 function editDialog(d, list, ctx) {
@@ -244,8 +260,13 @@ function usedByDetail(d) {
 }
 
 function connect(d, model) {
-  if (!d.mountpoint || !d.mountpoint.startsWith("/")) return null;
-  const blocks = [h("h3", { class: "section-label", text: "How to connect" })];
+  const label = h("h3", { class: "section-label", text: "How to connect" });
+  const note = (text, command) => h("div", { style: { display: "flex", flexDirection: "column", gap: "10px" } }, label,
+    h("div", { class: "muted small", style: { display: "flex", gap: "8px", alignItems: "center" } }, text, command ? info("Run in the Proxmox Shell:", command) : null));
+  if (d.locked) return note("Locked, so it isn't mounted. Load its key to use it.", `zfs load-key ${d.name}\nzfs mount ${d.name}`);
+  if (d.mountpoint === "legacy") return note("Mounted by hand or through /etc/fstab (mount point legacy), so there's no folder to connect to here.");
+  if (!d.mountpoint || !d.mountpoint.startsWith("/")) return note("Not mounted (mount point none), so it has no folder. Give it a mount point to use it.", `zfs set mountpoint=/mnt/${d.name} ${d.name}`);
+  const blocks = [label];
   const containers = (model.pve && model.pve.containers) || [];
   const base = d.name.split("/").pop();
 

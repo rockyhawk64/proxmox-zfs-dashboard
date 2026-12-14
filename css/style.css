@@ -369,3 +369,15 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(59
 .og-label { color: var(--muted); min-width: 84px; }
 .og-drives { display: flex; flex-wrap: wrap; gap: 6px 22px; }
 .og-drive .mono { font-size: 12px; }
+.bar.bad > div { background: #E5534B; }
+.person-head b { display: block; overflow-wrap: anywhere; }
+.person-head .icon-btn { flex-shrink: 0; }
+.people-list { display: flex; flex-direction: column; }
+.person-row { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-top: 1px solid var(--line); }
+.person-row:first-child { border-top: none; }
+.person-row-main { flex: 1; min-width: 0; }
+.person-row-main b { overflow-wrap: anywhere; }
+.person-row-shares { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-row-shares .dim { opacity: 0.7; }
+.person-row-actions { display: flex; align-items: center; gap: 16px; flex-shrink: 0; }
+.chips.spaced { gap: 10px; }

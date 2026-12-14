@@ -28,11 +28,11 @@ export async function loadMemory() {
   let advice = { level: "ok", title: "Looks right.", text: "" };
   if (hitRate !== null && hitRate < 85 && available > 4 * 2 ** 30) advice = { level: "info", title: "Consider more.", text: "Under 85% of reads come from cache and there's RAM to spare." };
   else if (total > 0 && available / total < 0.1) advice = { level: "warn", title: "Consider less.", text: "Less than 10% of RAM is free for containers and VMs." };
-  else advice.text = `${hitRate === null ? "—" : Math.round(hitRate)}% of reads come from cache and ${formatGiB(available)} of RAM is free.`;
+  else advice.text = hitRate === null ? `${formatGiB(available)} of RAM is free.` : `${Math.round(hitRate)}% of reads come from cache and ${formatGiB(available)} of RAM is free.`;
 
   return { arcSize: num(arc.size), arcMax: num(arc.c_max), hitRate, total, available, advice };
 }
 
 function formatGiB(n) {
-  return Number.isFinite(n) ? `${Math.round(n / 2 ** 30)} GiB` : "—";
+  return Number.isFinite(n) ? `${Math.round(n / 2 ** 30)} GiB` : "an unknown amount";
 }

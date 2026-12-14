@@ -1,8 +1,9 @@
 // Snapshots: automatic schedules per dataset (sanoid), the snapshot list, and taking one now.
 
-import { h, bytesIEC, info, copyButton, icon, modal, field } from "../util.js";
+import { h, bytesIEC, info, copyButton, icon, modal, field, readFile } from "../util.js";
 import { scheduleFor, describe, coverage, PERIODS, listSnapshots, takeSnapshot, saveSchedule, enableSanoidTimer, defaultSnapshotName, SNAPSHOT_NAME_RE } from "../data/snapshots.js";
 
+const readSanoid = () => readFile("/etc/sanoid/sanoid.conf").then((t) => t || "");
 const cache = new Map(); // dataset → { list, error, loading }
 const drafts = new Map(); // dataset → unsaved schedule values
 let showAll = false;
@@ -21,6 +22,7 @@ export function renderSnapshots(model, ctx) {
 
   return [
     sanoidNotice(sanoid, ctx),
+    staleNotice(model, ctx),
     overviewTable(list, selected, sanoid, ctx),
     selected ? h("div", { class: "row" },
       h("div", { class: "col-main" }, snapshotList(selected, ctx)),
@@ -53,6 +55,38 @@ function sanoidNotice(sanoid, ctx) {
   return null;
 }
 
+// Schedules in sanoid.conf for datasets that no longer exist make every sanoid run fail.
+function staleNotice(model, ctx) {
+  const sanoid = model.sanoid;
+  const all = (model.raw && model.raw.datasets) || model.datasets;
+  if (!sanoid || !sanoid.installed || !all.length) return null;
+  const names = new Set(all.map((d) => d.name));
+  const stale = Object.keys(sanoid.schedules).filter((n) => !names.has(n));
+  if (!stale.length) return null;
+  const one = stale.length === 1;
+  return h("section", { class: "card hint warn", style: { marginTop: "0" } },
+    h("span", { class: "status-dot warn" }),
+    h("div", { style: { flex: "1" } },
+      h("b", { text: one ? `There's a schedule for ${stale[0]}, which no longer exists.` : `There are schedules for ${stale.length} datasets that no longer exist: ${stale.join(", ")}.` }),
+      " Sanoid stops with an error when it reaches one."),
+    h("button", { class: "btn sm", type: "button", text: one ? "Remove schedule" : "Remove schedules", onclick: () => modal({
+      title: one ? "Remove this schedule?" : "Remove these schedules?",
+      intro: `Removes ${stale.join(", ")} from sanoid.conf. Nothing else changes.`,
+      confirmLabel: "Remove",
+      onConfirm: () => {
+        ctx.act("Removing old schedules", async () => {
+          let current = sanoid;
+          for (const n of stale) {
+            await saveSchedule(current, n, { hourly: 0, daily: 0, weekly: 0, monthly: 0 });
+            current = { ...current, text: await readSanoid() };
+          }
+          return one ? "Schedule removed" : "Schedules removed";
+        }, ["sanoid"]);
+        return null;
+      },
+    }) }));
+}
+
 function overviewTable(list, selected, sanoid, ctx) {
   return h("section", { class: "card", style: { padding: "6px 4px" } },
     h("div", { class: "tablewrap" },
@@ -74,7 +108,7 @@ function overviewTable(list, selected, sanoid, ctx) {
             h("td", {}, h("span", { class: `pill ${desc.label === "Off" ? "off" : "ok"}`, text: desc.label })),
             h("td", { class: "muted", text: desc.keeps + inherited }),
             h("td", { text: String(d.snapshots) }),
-            h("td", { text: d.usedBySnapshots > 0 ? bytesIEC(d.usedBySnapshots) : "—" }));
+            h("td", { text: bytesIEC(d.usedBySnapshots > 0 ? d.usedBySnapshots : 0) }));
         })))));
 }
 

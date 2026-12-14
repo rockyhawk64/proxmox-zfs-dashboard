@@ -138,6 +138,11 @@ export function stateClass(state) {
   }
 }
 
+// How full something is: "" under 80%, "warn" from 80%, "bad" from 90%.
+export function fillClass(percent) {
+  return percent >= 90 ? "bad" : percent >= 80 ? "warn" : "";
+}
+
 export function bar(percent, cls = "") {
   return h("div", { class: `bar ${cls}`.trim() }, h("div", { style: { width: `${Math.round(percent)}%` } }));
 }

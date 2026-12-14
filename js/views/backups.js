@@ -1,8 +1,8 @@
 // Backups: a USB drive with dated full copies, and Proxmox's container/VM backup jobs.
 // Deleting backups is shown as a command, never run.
 
-import { h, bytesIEC, bytesSI, pct, bar, info, shortModel, icon, iconButton, linkButton, modal, field, copyButton } from "../util.js";
-import { openDrive, setUpDrive, ejectDrive, startUsbBackup, startVerify, startRestore, listBackupDir, folderDate, JOB_SCHEDULES, KEEP_OPTIONS, scheduleLabel, addJob, deleteJob, updateJob, runJobNow, jobGuests } from "../data/backups.js";
+import { h, bytesIEC, bytesSI, pct, bar, fillClass, info, shortModel, icon, iconButton, linkButton, modal, field, copyButton } from "../util.js";
+import { openDrive, setUpDrive, ejectDrive, startUsbBackup, startVerify, startRestore, listBackupDir, folderDate, JOB_SCHEDULES, KEEP_OPTIONS, scheduleLabel, keepLabel, brokenJobs, addJob, deleteJob, updateJob, runJobNow, jobGuests } from "../data/backups.js";
 import { saveConfig } from "../data/config.js";
 
 const USB = ["disks", "usb"];
@@ -108,6 +108,10 @@ function backupDialog(d, model, ctx) {
   const update = () => {
     const size = boxes.filter(([, cb]) => cb.checked).reduce((a, [x]) => a + x.used, 0);
     total.textContent = `${bytesIEC(size)} selected. ${bytesIEC(d.free)} free on the drive. Files unchanged since the last backup take no new space.`;
+    // The first backup copies everything, so it has to fit in full.
+    const first = !d.backups.length;
+    total.classList.toggle("warn-text", size > d.free && (first || d.free < size * 0.1));
+    if (size > d.free) total.textContent += first ? " This first backup copies everything, so it won't fit." : " If a lot has changed, it may not fit.";
   };
   const setAll = (v) => { boxes.forEach(([, cb]) => { cb.checked = v; }); update(); };
   boxes.forEach(([, cb]) => cb.addEventListener("change", update));
@@ -142,7 +146,7 @@ function toDate(x) {
 }
 
 function dateText(date) {
-  if (!date || Number.isNaN(date.getTime())) return "—";
+  if (!date || Number.isNaN(date.getTime())) return "Unknown date";
   const today = new Date();
   const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   if (date.toDateString() === today.toDateString()) return `Today, ${time}`;
@@ -260,10 +264,11 @@ function readyDrive(d, usb, model, ctx) {
   const all = [...startFail, ...partialRows, ...rows];
   return h("div", { style: { display: "flex", flexDirection: "column", gap: "14px" } },
     h("div", {},
-      bar(pct(used, d.size), pct(used, d.size) > 90 ? "warn" : ""),
+      bar(pct(used, d.size), fillClass(pct(used, d.size))),
       h("div", { style: { display: "flex", justifyContent: "space-between", marginTop: "6px" } },
         h("span", { class: "muted small", text: d.backups.length ? `${d.backups.length} backup${d.backups.length === 1 ? "" : "s"}, newest ${dateText(d.backups[0].date)}` : "No backups yet" }),
-        h("span", { class: "muted small", text: `${bytesIEC(d.free)} free of ${bytesIEC(d.size)}` }))),
+        h("span", { class: "muted small", text: `${bytesIEC(d.free)} free of ${bytesIEC(d.size)}` })),
+      pct(used, d.size) >= 90 ? h("div", { class: `small ${fillClass(pct(used, d.size))}-text`, style: { marginTop: "6px" }, text: "Almost full. A backup with many changed files may not fit. Deleting the oldest backups frees space." }) : null),
     activityPanel(d, usb),
     all.length ? h("div", { class: "tablewrap" },
       h("table", { class: "t" },
@@ -404,11 +409,13 @@ function pveCard(model, ctx) {
   }
   const heavy = model.pve.vms.map((v) => ({ ...v, type: "qemu" })).filter((v) => v.passthrough.some((p) => !p.noBackup) && pb.jobs.some((j) => jobGuests(j, model.pve).some((x) => x.id === v.id)));
 
+  const missing = new Set(brokenJobs(model));
   const jobRows = pb.jobs.map((j) => h("tr", { style: { cursor: "default" } },
     h("th", { scope: "row" }, scheduleLabel(j.schedule), j.enabled ? null : h("span", { class: "pill off", style: { marginLeft: "8px" }, text: "Paused" })),
     h("td", { text: j.all ? (j.exclude.length ? `All except ${j.exclude.join(", ")}` : "All containers and VMs") : jobGuests(j, model.pve).map(guestLabel).join(", ") || j.vmids.join(", ") }),
-    h("td", { text: storageLabel(j.storage, model) }),
-    h("td", { class: "muted", text: j.keep ? `Last ${j.keep}` : "Storage default" }),
+    h("td", {}, storageLabel(j.storage, model),
+      missing.has(j) ? h("div", { class: "small bad-text", text: "This storage no longer exists, so the job fails. Delete it and add a new one." }) : null),
+    h("td", { class: "muted", text: keepLabel(j) }),
     h("td", {}, h("div", { class: "actions" },
       iconButton("play", "Run now", () => modal({
         title: "Run this backup job now?",
@@ -432,9 +439,9 @@ function pveCard(model, ctx) {
     return h("tr", { style: { cursor: "default" } },
       h("th", { scope: "row" }, `${g.type === "qemu" ? "VM" : "CT"} ${g.id} `, h("span", { style: { fontWeight: "400" }, text: g.name })),
       h("td", {}, jobs.length ? h("span", { class: "muted", text: jobs.map((j) => scheduleLabel(j.schedule)).join(", ") }) : h("span", { class: "pill warn", text: "Not backed up" })),
-      h("td", { text: last ? new Date(last.ctime * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—" }),
-      h("td", { text: last ? bytesIEC(last.size) : "—" }),
-      h("td", { class: "muted", text: list.length ? String(list.length) : "—" }),
+      h("td", { text: last ? new Date(last.ctime * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "Never" }),
+      h("td", { text: bytesIEC(last ? last.size : 0) }),
+      h("td", { class: "muted", text: String(list.length) }),
       h("td", {}, last ? h("div", { class: "actions" }, info("Restore from the guest's Backup tab in the Proxmox web interface. Deleting a backup file isn't done from here; these are the commands for each one:", list.map((f) => `pvesm free ${f.volid}`).join("\n"))) : null));
   });
 

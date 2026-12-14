@@ -271,7 +271,9 @@ function changes(d, pool, model, ctx) {
   if (canMirror) {
     lines.push(h("div", { class: "line", style: { flexWrap: "wrap" } },
       h("div", {}, group.kind === "single" ? "Mirror this drive" : `Add a drive to ${group.label}`,
-        h("div", { class: "sub", text: usable.length ? `${usable.length} spare drive${usable.length === 1 ? "" : "s"} can be used` : "No spare drive is big enough and empty" })),
+        h("div", { class: `sub ${healthy.length ? "" : "bad-text"}`.trim(), text: !healthy.length
+          ? "No working drive is left in it to copy from, so a new drive can't rebuild it. If one of its own drives was only disconnected, plug it back in and run zpool online."
+          : usable.length ? `${usable.length} spare drive${usable.length === 1 ? "" : "s"} can be used` : "No spare drive is big enough and empty" })),
       h("button", { class: "btn sm primary", type: "button", disabled: !usable.length || busy || !healthy.length, onclick: () => addDialog(group, pool, healthy[0], options, ctx) }, icon("plus"), "Add drive")));
   }
   if (group.kind === "mirror" && group.disks.length > 1) {
@@ -313,5 +315,5 @@ function addDialog(group, pool, target, options, ctx) {
 }
 
 function fmt(n) {
-  return Number.isFinite(num(n)) ? String(n) : "—";
+  return Number.isFinite(num(n)) ? String(n) : "Unknown";
 }

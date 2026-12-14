@@ -12,6 +12,7 @@ const LEVELS = [["none", "No access"], ["r", "Read only"], ["rw", "Read & write"
 const LEVEL_TEXT = { r: "Read only", rw: "Read & write" };
 const SAMBA = ["samba", "pve"];
 let filter = "";
+let allPeople = false;
 
 export function renderPeople(model, ctx) {
   const samba = model.samba;
@@ -69,7 +70,26 @@ function peopleCard(samba, ctx) {
         h("button", { class: "btn primary", type: "button", onclick: () => addPersonDialog(samba, ctx) }, icon("plus"), "Add person"))),
     !samba.users.length ? h("div", { class: "empty", text: "No one can sign in yet." })
       : !users.length ? h("div", { class: "empty", text: "No one matches." })
-        : h("div", { class: "people" }, users.map((u) => personCard(u, samba, ctx))));
+        // Past a dozen people, one line each keeps the shares below within reach.
+        : samba.users.length > 12
+          ? h("div", { class: "people-list" }, (filter || allPeople ? users : users.slice(0, 12)).map((u) => personRow(u, samba, ctx)),
+            !filter && !allPeople && users.length > 12 ? h("div", { class: "person-row" }, linkButton(`Show all ${users.length} people`, () => { allPeople = true; ctx.render(); })) : null)
+          : h("div", { class: "people" }, users.map((u) => personCard(u, samba, ctx))));
+}
+
+function personRow(u, samba, ctx) {
+  const open = samba.shares.map((s) => [s, accessOf(s, u.name, samba)]).filter(([, a]) => a !== "none");
+  return h("div", { class: "person-row" },
+    h("span", { class: "avatar", text: u.name.charAt(0).toUpperCase() }),
+    h("div", { class: "person-row-main" },
+      h("b", { text: u.name }),
+      h("div", { class: "muted small person-row-shares" }, open.length
+        ? open.map(([s, a], i) => [i ? ", " : "", s.name, a === "r" ? h("span", { class: "dim", text: " (read only)" }) : null])
+        : samba.shares.length ? "No shares" : "No shares yet")),
+    h("div", { class: "person-row-actions" },
+      samba.shares.length ? linkButton("Edit access", () => editPersonDialog(u, samba, ctx)) : null,
+      linkButton("Change password", () => passwordDialog(u, samba, ctx)),
+      iconButton("trash", `Remove ${u.name}`, () => removePersonDialog(u, samba, ctx), "danger")));
 }
 
 function personCard(u, samba, ctx) {
@@ -317,6 +337,7 @@ function nfsCard(model, ctx) {
   const subnet = model.pve && model.pve.subnet;
   const ip = model.pve && model.pve.ip;
   const ready = Boolean(nfs && nfs.installed);
+  const stopped = ready && !nfs.active;
   const all = model.datasets.filter((d) => d.depth > 0 && typeof d.mountpoint === "string" && d.mountpoint.startsWith("/"));
   const exported = all.filter((d) => nfsMode(d.sharenfs).mode !== "off");
 
@@ -325,8 +346,10 @@ function nfsCard(model, ctx) {
     const line = ip ? `mount -t nfs ${ip}:${d.mountpoint} /mnt/${d.name.split("/").pop()}` : null;
     return h("tr", { style: { cursor: "default" } },
       h("th", { scope: "row", text: d.name }),
-      h("td", {}, m.mode === "custom" ? h("span", { class: "mono small", text: m.raw }) : LEVEL_TEXT[m.mode],
-        m.subnet && m.subnet !== subnet ? h("div", { class: "muted small", text: `For ${m.subnet}` }) : null),
+      h("td", {}, m.mode === "custom" ? h("span", { class: "mono small", text: m.raw }) : m.mode === "ro" ? "Read only" : "Read & write",
+        m.everyone ? h("div", { class: "small bad-text", text: "Open to any network" }) : null,
+        m.subnet && m.subnet !== subnet ? h("div", { class: "muted small", text: `For ${m.subnet}` }) : null,
+        m.extras && m.extras.length ? h("div", { class: "muted small mono", text: m.extras.join(", ") }) : null),
       h("td", {}, line ? h("div", { class: "code" }, h("span", { text: line }), copyButton(line)) : null),
       h("td", {}, h("div", { class: "actions" },
         iconButton("pencil", `Edit NFS for ${d.name}`, () => exportDialog(d, all, model, ctx), ""),
@@ -342,6 +365,9 @@ function nfsCard(model, ctx) {
     !ready ? h("div", { class: "line", style: { padding: "4px 16px 10px" } },
       h("span", { class: "muted", text: "Needs the NFS server on the host. Run this in the Proxmox Shell, then refresh." }),
       h("div", { class: "code" }, h("span", { text: "apt install nfs-kernel-server" }), copyButton("apt install nfs-kernel-server"))) : null,
+    stopped ? h("div", { class: "line", style: { padding: "4px 16px 10px" } },
+      h("span", { class: "warn-text", text: exported.length ? "The NFS server isn't running, so these exports can't be reached. Start it in the Proxmox Shell:" : "The NFS server isn't running. Start it in the Proxmox Shell:" }),
+      h("div", { class: "code" }, h("span", { text: "systemctl enable --now nfs-server" }), copyButton("systemctl enable --now nfs-server"))) : null,
     rows.length ? h("div", { class: "tablewrap" },
       h("table", { class: "t" },
         h("thead", {}, h("tr", {}, h("th", { scope: "col", style: { width: "26%" }, text: "Dataset" }), h("th", { scope: "col", style: { width: "16%" }, text: "Access" }), h("th", { scope: "col", text: "Connect from Linux" }), h("th", { scope: "col", style: { width: "10%" } }))),
@@ -356,11 +382,14 @@ function exportDialog(d, all, model, ctx) {
     return;
   }
   const dsSel = h("select", { class: "sel", "aria-label": "Dataset", disabled: Boolean(d) }, choices.map((x) => h("option", { value: x.name, text: x.name })));
-  const current = d ? nfsMode(d.sharenfs).mode : "rw";
+  const cur = d ? nfsMode(d.sharenfs) : null;
+  const current = cur ? cur.mode : "rw";
+  const replaced = cur && (cur.everyone || cur.mode === "custom" || (cur.extras && cur.extras.length) || (cur.subnet && cur.subnet !== subnet));
   const access = h("select", { class: "sel", "aria-label": "Access" },
     [["ro", "Read only"], ["rw", "Read & write"]].map(([v, t]) => h("option", { value: v, text: t, selected: v === current })));
   modal({
     title: d ? `NFS for ${d.name}` : "Add export",
+    intro: replaced ? `Saving replaces its current options (${d.sharenfs}) with access for ${subnet} only.` : null,
     confirmLabel: d ? "Save" : "Add export",
     body: [field("Dataset", dsSel), field("Access", access, `Any computer on ${subnet} can connect. Files keep their owner numbers, so Linux users need matching IDs to write.`)],
     onConfirm: () => { ctx.act(`Updating NFS for ${dsSel.value}`, async () => { await setNfs(dsSel.value, access.value, subnet); return "NFS updated"; }, ["datasets"]); return null; },
